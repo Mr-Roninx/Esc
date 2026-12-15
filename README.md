@@ -1,206 +1,251 @@
 <div align="center">
-  <img src="Logo/Logo-03.svg" alt="Esc — Engineering Session Context" width="460" />
+  <img src="Logo/Logo-03.svg" alt="Esc — Engineering Session Context" width="480" />
 
-  <h3>Living Memory for Your Codebase</h3>
+  <h2>⚡ Living, Deterministic Memory for Your Entire Codebase</h2>
   <p>
-    <strong>Esc connects every screen, API route, and database table in one local map.</strong><br />
-    See what will break before you save a file — built for developers and AI coding assistants.
+    <strong>Esc maps every UI screen, API guard, and database table into one local 3D spatial graph.</strong><br />
+    Know exactly what breaks before saving a line — built for developers, multi-agent coding teams, and MCP assistants.
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Node.js-%3E%3D20-111114?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 20+" />
-    <img src="https://img.shields.io/badge/Sync-%3C50ms%20Local%20AST-111114?style=flat-square" alt="Sub-50ms Local Sync" />
-    <img src="https://img.shields.io/badge/MCP-41%20Tools%20%2B%204%20Prompts-3B82F6?style=flat-square" alt="41 MCP Tools" />
-    <img src="https://img.shields.io/badge/Privacy-100%25%20Offline%20SQLite-111114?style=flat-square" alt="100% Offline SQLite" />
+    <img src="https://img.shields.io/badge/Node.js-%3E%3D20-10B981?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js 20+" />
+    <img src="https://img.shields.io/badge/Sync-%3C50ms%20Hot%20AST-06B6D4?style=for-the-badge&logo=lightning&logoColor=white" alt="Sub-50ms Sync" />
+    <img src="https://img.shields.io/badge/MCP-41%20Tools%20%7C%204%20Prompts-3B82F6?style=for-the-badge&logo=anthropic&logoColor=white" alt="41 MCP Tools" />
+    <img src="https://img.shields.io/badge/CLI-46%20Commands%20%7C%205%20Gates-8B5CF6?style=for-the-badge&logo=gnubash&logoColor=white" alt="46 CLI Commands" />
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/Privacy-100%25%20Local%20SQLite%20WAL-059669?style=flat-square&logo=sqlite&logoColor=white" alt="Local SQLite WAL" />
+    <img src="https://img.shields.io/badge/Billing-Razorpay%20INR%20(%E2%82%B90%20%E2%80%A2%20%E2%82%B949%20%E2%80%A2%20%E2%82%B9149)-F59E0B?style=flat-square&logo=razorpay&logoColor=white" alt="Razorpay INR Billing" />
+    <img src="https://img.shields.io/badge/Hosting-Docker%20Compose%20%2B%20Caddy%20TLS-0EA5E9?style=flat-square&logo=docker&logoColor=white" alt="Docker Compose and Caddy HTTPS" />
+    <img src="https://img.shields.io/badge/CI-Vitest%20%2B%20Playwright%20E2E-EC4899?style=flat-square&logo=githubactions&logoColor=white" alt="CI Tested" />
     <img src="https://img.shields.io/badge/License-MIT-111114?style=flat-square" alt="MIT License" />
   </p>
 
   <p>
-    <a href="#why-esc">Why Esc</a> •
-    <a href="#how-it-works">How It Works</a> •
-    <a href="#languages">Languages</a> •
-    <a href="#quick-start">Quick Start</a> •
-    <a href="#ai-mcp">AI &amp; MCP</a> •
-    <a href="#web-app">Web App &amp; Hosting</a> •
-    <a href="#documentation">Docs</a>
+    <a href="#why-esc">✨ Why Esc</a> &nbsp;•&nbsp;
+    <a href="#architecture">🧭 3-Plane Map</a> &nbsp;•&nbsp;
+    <a href="#cli-gates">🛡️ 5-Layer Gates</a> &nbsp;•&nbsp;
+    <a href="#languages">🌐 Languages</a> &nbsp;•&nbsp;
+    <a href="#quick-start">🚀 Quick Start</a> &nbsp;•&nbsp;
+    <a href="#ai-mcp">🤖 AI &amp; MCP</a> &nbsp;•&nbsp;
+    <a href="#web-app">💳 Payment &amp; Auth</a> &nbsp;•&nbsp;
+    <a href="#hosting">🐳 Hosting</a> &nbsp;•&nbsp;
+    <a href="#documentation">📚 Docs</a>
   </p>
 </div>
 
 ---
 
-## ⚡ What Is Esc? (In Plain English)
-
-Software apps usually live in three separate places:
-1. **The Screen (UI)** — buttons, forms, and mobile views.
-2. **The Server (API & Logic)** — routes, permission checks, and business rules.
-3. **The Database (Data)** — tables, columns, and saved records.
-
-When you or an AI assistant change one line (like renaming a database column or editing a button), it is hard to remember every place that depends on it.
-
-**Esc watches your project quietly on your own computer.** Every time a file changes, Esc updates a fast local map in under **50 milliseconds** (`database.sqlite` inside `.esc/`). Nothing leaves your machine, and no AI credits are needed to read your code structure.
-
-```text
-[ Screen Button: "Pay Now" ]            (Z = 0 : Presentation)
-             │
-             ▼
-[ Server Route: POST /api/checkout ]    (Z = 1 : API & Rules)
-             │
-             ▼
-[ Security Check: requireSession() ]    (Z = 1 : Auth Guard)
-             │
-             ▼
-[ Database Table: Order.amount ]        (Z = 2 : Storage)
-```
+> [!NOTE]
+> **Plain-English Summary:** Every app lives across three places — **UI Screens**, **Server Routes & Rules**, and **Database Tables**. When you change a field or button, Esc traces every cross-layer connection in **&lt; 50 ms** inside `.esc/database.sqlite` with **zero cloud source-code uploads** and **zero LLM token spend** to read structure.
 
 ---
 
 <a id="why-esc"></a>
 
-## Why Esc?
+## ✨ Why Teams Use Esc
 
-| Everyday Problem | Without Esc | With Esc |
+| 🎯 Everyday Engineering Pain | 😓 Without Esc | ⚡ With Esc |
 | :--- | :--- | :--- |
-| **Hidden bugs after edits** | Rename one database field and break a screen three days later | Run `esc blast "<symbol>"` to see every affected screen, route, and table first |
-| **AI forgets your project** | Copy-paste dozens of files into every new AI chat | AI reads exact, small context cards via MCP (`esc_context`) |
-| **Two AI agents collide** | Two assistants edit the same file and overwrite each other | File locks and short task leases keep parallel agents safe (`esc job`) |
-| **Slow full-repo scans** | Wait minutes to re-index after a small edit | Updates only changed files in **&lt; 50 ms** on save (`esc watch`) |
-| **Cloud code privacy risk** | Upload private source code to third-party indexers | Runs **100% locally** on SQLite WAL + content-addressed ledger |
+| **Silent breaking changes** | Rename one DB column and break a checkout button days later | Run `esc blast "<symbol>"` to see every affected screen, route &amp; table upfront |
+| **AI agents forget context** | Paste dozens of huge files into every new AI prompt | AI pulls exact, token-budgeted cards via MCP (`esc_context`, `esc_brief`) |
+| **Parallel agents collide** | Two AI assistants overwrite the same file simultaneously | TTL file locks &amp; fenced task leases coordinate agents cleanly (`esc job`, `esc_acquire_lease`) |
+| **Slow full-repo indexing** | Re-index entire repositories after small single-file saves | Incremental AST delta updates changed files in **&lt; 50 ms** (`esc watch`) |
+| **Access &amp; quota control** | Flat all-or-nothing scripts with no role or tier boundaries | **5-layer CLI gate engine** enforces RBAC roles, plan tiers &amp; weighted credit budgets |
+| **Source-code privacy** | Upload proprietary repos to third-party hosted SaaS indexers | Runs **100% locally** on SQLite WAL + atomic revision ledger inside `.esc/` |
 
 ---
 
-<a id="how-it-works"></a>
+<a id="architecture"></a>
 
-## How It Works
+## 🧭 Three Spatial Planes &amp; Real-Time Sync
 
-### 1. Three Spatial Planes (`Z = 0`, `Z = 1`, `Z = 2`)
-
-Esc organizes every symbol in your codebase onto three clear layers so paths from screen to database are always traceable:
+Esc assigns every symbol, route, permission check, and table across three deterministic layers (`Z = 0`, `Z = 1`, `Z = 2`) backed by content-addressed revisions.
 
 ```mermaid
 flowchart TD
-    subgraph Z0 ["Z = 0 : Screen & Mobile UI Plane"]
-        UI["React / Next.js / Vue / React Native / Flutter / Compose"]
-        Actions["Buttons, Forms & Screen Triggers"]
+    subgraph Z0 ["Z = 0 · Presentation & Client Plane"]
+        UI["React / Next.js / Vue / React Native / Flutter / Jetpack Compose"]
+        Triggers["Buttons, Forms, Navigators & Hooks"]
     end
 
-    subgraph Z1 ["Z = 1 : API & Business Logic Plane"]
-        Routes["REST / GraphQL / Spring / Ktor / Gin / Echo / Chi Routes"]
-        Guards["Auth Middleware & Permission Checks"]
-        Flows["Decision Flowcharts & Call Trees"]
+    subgraph Z1 ["Z = 1 · Domain, API & Security Plane"]
+        Routes["REST / GraphQL / Express / FastAPI / Spring / Ktor / Gin"]
+        Auth["RBAC Middleware, Auth Session & Validation Guards"]
+        Flows["Extracted Decision Trees & Call Flowcharts"]
     end
 
-    subgraph Z2 ["Z = 2 : Database & Local Memory Plane"]
+    subgraph Z2 ["Z = 2 · Persistence & Local Memory Plane"]
         Models["Prisma / Drizzle / SQL / JPA / Exposed / Room / Drift / GORM"]
-        SQLite["Local SQLite WAL (.esc/database.sqlite)"]
-        Ledger["Atomic Revision Ledger (.esc/revisions/)"]
+        SQLite["SQLite WAL Engine (.esc/database.sqlite)"]
+        Ledger["Immutable Atomic Revisions (.esc/revisions/)"]
     end
 
-    Actions -->|"Calls"| Routes
-    Routes -->|"Checks"| Guards
-    Guards -->|"Runs"| Flows
-    Flows -->|"Reads / Writes"| Models
+    Triggers -->|"API Call / RPC"| Routes
+    Routes -->|"Enforces"| Auth
+    Auth -->|"Executes"| Flows
+    Flows -->|"Reads / Mutates"| Models
     Models -->|"Indexed in"| SQLite
     SQLite -->|"Verified by"| Ledger
+
+    style Z0 fill:#0f172a,stroke:#38bdf8,stroke-width:2px,color:#e0f2fe
+    style Z1 fill:#1e1b4b,stroke:#a78bfa,stroke-width:2px,color:#ede9fe
+    style Z2 fill:#064e3b,stroke:#34d399,stroke-width:2px,color:#d1fae5
 ```
 
-### 2. Real-Time Sync & Multi-Agent Safety
-
-When a file is saved, only that file is re-parsed. Parallel AI agents coordinate edits with leases and fencing tokens before touching code.
+### 🔄 Real-Time Incremental Sync &amp; Multi-Agent Coordination
 
 ```mermaid
 sequenceDiagram
-    actor Dev as Developer / Editor
-    participant Watch as Esc Watcher (<50ms)
-    participant Graph as Local 3D Graph (SQLite)
-    actor Agent1 as AI Agent 1 (Cursor)
-    actor Agent2 as AI Agent 2 (Claude)
+    autonumber
+    actor Dev as 👨‍💻 Developer
+    participant Watch as ⚡ Watcher (<50ms)
+    participant Graph as 🧠 SQLite 3D Graph
+    actor Cursor as 🤖 Agent A (Cursor)
+    actor Claude as 🤖 Agent B (Claude)
 
     Dev->>Watch: Saves checkout.ts
-    Watch->>Graph: Incremental AST update (<50ms)
-    Agent1->>Graph: Ask esc_blast("PaymentCard")
-    Graph-->>Agent1: Exact affected routes, UI & tables
-    Agent1->>Graph: Claim file lock (TTL lease)
-    Agent2->>Graph: Try claiming same file
-    Graph-->>Agent2: Blocked until Agent 1 finishes
+    Watch->>Graph: Re-parses changed file & publishes atomic revision
+    Cursor->>Graph: Calls esc_blast("PaymentCard")
+    Graph-->>Cursor: Returns exact Z=0 UI, Z=1 Routes, Z=2 Tables
+    Cursor->>Graph: Claims lease esc_acquire_lease(files, ttl)
+    Claude->>Graph: Requests overlapping lease
+    Graph-->>Claude: Fence blocked until Agent A completes task
+```
+
+---
+
+<a id="cli-gates"></a>
+
+## 🛡️ 5-Layer CLI Control &amp; Gate Architecture
+
+When `requireApiKey` is active on a workspace, every CLI command passes through **five deterministic security and billing gates** in [`gates.ts`](packages/cli/src/interface/gates.ts) and [`dispatcher.ts`](packages/cli/src/interface/dispatcher.ts) before execution:
+
+```mermaid
+flowchart LR
+    Cmd(["esc command [args]"]) --> G1{"1. Auth Gate: Valid API Key?"}
+    G1 -- "Bootstrap / Billing Plans" --> Run["Execute Command"]
+    G1 -- "Invalid / Missing" --> D1["DENY: Auth Required (Exit 1)"]
+    G1 -- "Valid Key" --> G2{"2. RBAC Gate: reader / operator / admin"}
+    G2 -- "Role Too Low" --> D2["DENY: Role Permission Gate"]
+    G2 -- "Permitted" --> G3{"3. Tier Gate: Free / Standard / Pro"}
+    G3 -- "Plan Too Low" --> D3["DENY: Plan Upgrade Required"]
+    G3 -- "Entitled" --> G4{"4. Quota Gate: Active & Credits >= Cost"}
+    G4 -- "Self-Service Billing / Gate" --> FreeRun["0-Credit Recovery Execution"]
+    G4 -- "0 Ops / Past Due / Insufficient" --> D4["DENY: Quota / Delinquency Block"]
+    G4 -- "Affordable" --> Deduct["Deduct Weighted Credits & Audit"] --> Run
+
+    style D1 fill:#7f1d1d,stroke:#f87171,color:#fee2e2
+    style D2 fill:#7f1d1d,stroke:#f87171,color:#fee2e2
+    style D3 fill:#78350f,stroke:#fbbf24,color:#fef3c7
+    style D4 fill:#7f1d1d,stroke:#f87171,color:#fee2e2
+    style FreeRun fill:#065f46,stroke:#34d399,color:#ecfdf5
+    style Run fill:#1e3a8a,stroke:#60a5fa,color:#eff6ff
+```
+
+> [!TIP]
+> **Zero Recovery Lockouts:** Self-service billing (`billing plans`, `status`, `usage`, `history`, `subscribe`, `portal`, `topup`, `simulate`), `esc gate`, and `--dry-run` cost **`0` credits** and remain accessible even at `0` credits or `PAST_DUE` status so users can always inspect usage or settle payment.
+
+### 🔐 Gate Policy, Tiers &amp; Weighted Credit Costs
+
+| Layer / Scope | Rule / Tier | Commands Covered | Credit Weight |
+| :--- | :--- | :--- | :---: |
+| **Bootstrap &amp; Inspection** | Unmetered / Open | `init`, `api`, `interactive`, `shell`, `tui`, `gate`, `billing plans` | `0` |
+| **Self-Service Billing** | Authenticated Recovery | `billing status`, `usage`, `history`, `subscribe`, `portal`, `topup`, `simulate` | `0` |
+| **Admin-Only Controls** | Role: `admin` | `auth reset-password`, `key revoke`, `key generate --role admin`, `config set requireApiKey`, `migrate --force` | `0`–`5` |
+| **Read &amp; Analysis (`Free ₹0`)** | Role: `reader`+ · Tier: `free` | `status`, `doctor`, `verify`, `blast`, `impact`, `trace`, `view`, `diff`, `rules`, `query`, `file`, `usecase`, `context`, `brief`, `history`, `tests`, `quality --quick` | `1` |
+| **Workspace Writes (`Free ₹0`)** | Role: `operator`+ · Tier: `free` | `sync`, `scan`, `update`, `task`, `handoff`, `decide`, `record`, `job`, `locks`, `hooks`, `backup`, `mcp` | `2` |
+| **Real-Time &amp; Flows (`Standard ₹49`)** | Tier: `standard`+ | `watch` (`2` ops), `flow` (`1` op) | `1`–`2` |
+| **Heavy Ops &amp; Pro (`Pro ₹149`)** | Tier: `pro` | `export` (`5` ops), `drift` (`2` ops), `incident` (`2` ops), full `quality` (`5` ops), `rebuild` (`5` ops), `repair` (`5` ops), `scan --full` (`5` ops), `tests --run` (`5` ops) | `2`–`5` |
+
+```bash
+# Dry-run every gate before running an operation (costs 0 credits)
+node packages/cli/dist/index.mjs gate check rebuild --json
+
+# Inspect full command RBAC / tier / cost policy table
+node packages/cli/dist/index.mjs gate policies
+
+# Review ALLOW / DENY decisions logged in .esc/cli-gate-audit.jsonl
+node packages/cli/dist/index.mjs gate audit --limit 20
 ```
 
 ---
 
 <a id="languages"></a>
 
-## Supported Languages
+## 🌐 Polyglot Language &amp; Framework Adapters
 
-Esc parses source files with **zero external language SDKs or compilers required**:
+Esc parses polyglot codebases deterministically with **zero external language SDKs or compilers required**:
 
-| Ecosystem | UI (`Z = 0`) | API &amp; Logic (`Z = 1`) | Data &amp; Storage (`Z = 2`) |
+| Ecosystem | 🎨 UI (`Z = 0`) | ⚙️ API &amp; Logic (`Z = 1`) | 🗄️ Data &amp; Storage (`Z = 2`) |
 | :--- | :--- | :--- | :--- |
-| **TypeScript / JavaScript** | React, Next.js, Vue, HTML forms | Express, Fastify, Nest, Next API, tRPC | Prisma, Drizzle, TypeORM, SQL |
-| **React Native / Expo** | `.native` / `.ios` / `.android` screens, `Pressable`, Navigation | `NativeModules.*`, `fetch` / REST calls | `ExpoSecureStore`, local bridges |
-| **Flutter / Dart** | Widgets, `GoRouter` / `GoRoute`, Material buttons | `dio` / `http` service calls, Dart flows | Drift, Isar, Hive, `FlutterSecureStorage` |
-| **Python** | Templates &amp; client bridges | FastAPI, Flask, Django routes &amp; auth | SQLAlchemy, Django ORM, SQL |
-| **Java** | Web templates &amp; API callers | Spring MVC, JAX-RS, `@PreAuthorize`, `SecurityFilterChain` | JPA `@Entity`, `@Table`, `JpaRepository` |
-| **Kotlin** | Jetpack Compose `@Composable` UI &amp; buttons | Ktor DSL (`routing`, `authenticate`), Spring, Retrofit | JetBrains Exposed `Table`, Room `@Dao`, JPA |
-| **Go** | Client / static templates | Gin, Echo, Fiber, Chi, `http.HandleFunc`, middleware | GORM structs &amp; SQL queries |
+| **TypeScript / JavaScript** | React, Next.js, Vue, HTML forms | Express, Fastify, NestJS, Next API, tRPC | Prisma, Drizzle, TypeORM, raw SQL |
+| **React Native / Expo** | `.native`/`.ios`/`.android` screens, `Pressable`, Navigation | `NativeModules.*`, `fetch` / REST clients | `ExpoSecureStore`, local bridges |
+| **Flutter / Dart** | Widgets, `GoRouter` / `GoRoute`, Material actions | `dio` / `http` service clients, async flows | Drift, Isar, Hive, `FlutterSecureStorage` |
+| **Python** | Templates &amp; client bridges | FastAPI, Flask, Django routes &amp; auth decorators | SQLAlchemy, Django ORM, SQL |
+| **Java** | Web views &amp; HTTP clients | Spring MVC, JAX-RS, `@PreAuthorize`, `SecurityFilterChain` | JPA `@Entity`, `@Table`, `JpaRepository` |
+| **Kotlin** | Jetpack Compose `@Composable` UI &amp; triggers | Ktor DSL (`routing`, `authenticate`), Spring, Retrofit | JetBrains Exposed `Table`, Room `@Dao`, JPA |
+| **Go** | Client / static templates | Gin, Echo, Fiber, Chi, `http.HandleFunc`, middleware | GORM models &amp; SQL queries |
 
 ---
 
 <a id="quick-start"></a>
 
-## Quick Start
+## 🚀 Quick Start
 
-**Requirements:** Node.js `>= 20`
-
-### 1. Build the workspace locally
+**Requirements:** Node.js `&gt;= 20`
 
 ```bash
+# 1. Install dependencies & build all packages (@esc/dictionary, @esc/ui, esc-cli)
 npm ci
 npm run build
-```
 
-### 2. Start using Esc in any project
-
-```bash
-# 1. Create .esc/ memory folder and agent instructions
+# 2. Initialize .esc/ local memory, SQLite DB, and AI agent instructions
 node packages/cli/dist/index.mjs init --yes
 
-# 2. Scan your codebase and build the 3D map
+# 3. Index your codebase across Z=0, Z=1, Z=2
 node packages/cli/dist/index.mjs sync
 
-# 3. Check what breaks before changing a symbol
+# 4. Run cross-plane blast radius & tracing
 node packages/cli/dist/index.mjs blast "PaymentCard"
-
-# 4. Trace a button or screen all the way to the database
 node packages/cli/dist/index.mjs trace "CheckoutButton"
-```
 
-### 3. Real-time watcher &amp; interactive shell
-
-```bash
-# Enable and reconcile live file watching
+# 5. Start real-time sub-50ms watcher or interactive shell
 npm run watch:enable
 npm run watch:reconcile
-
-# Keep memory updated as you code (<50ms on save)
 npm run watch
-
-# Launch the interactive terminal shell (tab completion + typo help)
 npm run shell
 ```
 
 <details>
-<summary><strong>Preview: What <code>esc blast</code> shows in your terminal</strong></summary>
+<summary><strong>🖥️ Terminal Output Preview: <code>esc blast "PaymentCard"</code> &amp; Gate JSON Mode</strong></summary>
 
 ```text
 Esc Blast Radius — "PaymentCard"
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Direct Callers (Z = 0 UI)
-    • apps/web/checkout/Page.tsx:42        -> triggers POST /api/billing/checkout
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Direct Callers (Z = 0 Presentation)
+    • packages/ui/src/PaymentPage.tsx     -> triggers POST /api/billing/checkout
 
-  Downstream API & Guards (Z = 1)
-    • routes/billing/checkout.ts:18        -> requires authenticated session
+  Downstream API & Auth Guards (Z = 1)
+    • packages/cli/src/commands/serve.ts  -> verifies session + account billingKeyId
 
-  Affected Data Models (Z = 2)
-    • KeyBilling (tier, creditsRemaining)  -> writes monthly quota record
+  Affected Data & Quota Records (Z = 2)
+    • keys.json / billing-audit.jsonl     -> tracks creditsRemaining & paymentProvider
+```
+
+Machine-readable `--json` error envelope when a gate blocks an agent:
+```json
+{
+  "ok": false,
+  "gate": "tier",
+  "command": "flow",
+  "reason": "Command 'flow' requires the Standard plan (₹49/mo); active key is on 'free'.",
+  "requiredRole": "reader",
+  "requiredTier": "standard",
+  "creditsRequired": 1,
+  "creditsRemaining": 1000,
+  "remediation": "Upgrade via 'esc billing subscribe standard'."
+}
 ```
 
 </details>
@@ -209,14 +254,14 @@ Esc Blast Radius — "PaymentCard"
 
 <a id="ai-mcp"></a>
 
-## Connect Your AI Assistant (MCP)
+## 🤖 AI &amp; MCP Integration (`41 Tools · 4 Prompts · 4 Resources`)
 
-Esc includes a built-in **Model Context Protocol (MCP)** server with **41 tools** and **4 prompts**, so your coding assistant always sees accurate structure instead of guessing.
+Esc ships a built-in **Model Context Protocol (MCP)** server over both **stdio** (`esc mcp`) and **Streamable HTTP** (`/api/mcp` / `/mcp`) so Cursor, Claude Code, VS Code, and Antigravity get verified symbol context instead of hallucinating.
 
 <details>
-<summary><strong>Setup: Cursor IDE (<code>.cursor/mcp.json</code>)</strong></summary>
+<summary><strong>🔌 Cursor IDE Setup (<code>.cursor/mcp.json</code>)</strong></summary>
 
-Esc includes [.cursor/mcp.json](.cursor/mcp.json) out of the box:
+Ready-to-use config included at [.cursor/mcp.json](.cursor/mcp.json):
 
 ```json
 {
@@ -232,9 +277,9 @@ Esc includes [.cursor/mcp.json](.cursor/mcp.json) out of the box:
 </details>
 
 <details>
-<summary><strong>Setup: VS Code / Cline / Roo Code (<code>.vscode/mcp.json</code>)</strong></summary>
+<summary><strong>🔌 VS Code / Cline / Roo Code Setup (<code>.vscode/mcp.json</code>)</strong></summary>
 
-Esc includes [.vscode/mcp.json](.vscode/mcp.json) ready to activate:
+Included at [.vscode/mcp.json](.vscode/mcp.json):
 
 ```json
 {
@@ -251,9 +296,7 @@ Esc includes [.vscode/mcp.json](.vscode/mcp.json) ready to activate:
 </details>
 
 <details>
-<summary><strong>Setup: Claude Desktop</strong></summary>
-
-Add this entry to your `claude_desktop_config.json`:
+<summary><strong>🔌 Claude Desktop / Claude Code Setup</strong></summary>
 
 ```json
 {
@@ -268,77 +311,107 @@ Add this entry to your `claude_desktop_config.json`:
 
 </details>
 
-### Key MCP Tools Your AI Uses Automatically
+### 🧰 Core MCP Tool Categories
 
-| Tool | Plain-English Purpose |
-| :--- | :--- |
-| `esc_context` | Gives the AI small, accurate context cards for the current task |
-| `esc_blast` | Lists every screen, API route, and table affected by a symbol |
-| `esc_trace_3d` | Traces a UI button down to the database schema |
-| `esc_flow` | Builds a step-by-step decision flowchart for any function or endpoint |
-| `esc_task_start` / `esc_task_done` | Coordinates multi-agent tasks and prevents file conflicts |
+| Category | Key MCP Tools | Purpose |
+| :--- | :--- | :--- |
+| **Context &amp; Search** | `esc_context`, `esc_brief`, `esc_lookup`, `esc_query`, `esc_file` | Token-budgeted, secret-redacted task context &amp; FTS5 search |
+| **3D Trace &amp; Impact** | `esc_trace_3d`, `esc_trace`, `esc_blast`, `esc_impact`, `esc_flow`, `esc_graph_3d`, `esc_view` | Cross-plane screen-to-table tracing, blast radius &amp; control-flow graphs |
+| **Multi-Agent Safety** | `esc_task_start`, `esc_task_note`, `esc_task_done`, `esc_acquire_lease`, `esc_release_lease`, `esc_job_create`, `esc_job_claim`, `esc_handoff` | File-lock leases, task lifecycles, DAG job coordination &amp; handoffs |
+| **Quality &amp; Drift** | `esc_preflight`, `esc_test_impact`, `esc_rules_check`, `esc_drift_check`, `esc_repair`, `esc_diff`, `esc_history` | Pre-edit safety verification, test impact &amp; ledger history |
 
 ---
 
 <a id="web-app"></a>
 
-## Web App, Pricing &amp; Self-Hosting
+## 💳 Commercial Web App, Razorpay Dashboard &amp; Password Reset
 
-Esc includes a local &amp; deployable 3-page dark-obsidian web application served by `esc serve`:
+Esc serves a hardened **dark-obsidian web application** via `esc serve` (`http://127.0.0.1:3100`):
 
-| Route | Purpose | Key Features |
+| Route | View | Capabilities |
 | :--- | :--- | :--- |
-| **`/`** | **Landing** | Clear overview, 3-plane explanation, core capabilities, and 3-step install |
-| **`/payment`** | **Payment Dashboard** | Live INR plans (`GET /api/billing/plans`), Razorpay checkout, quota progress bar, billing activity &amp; password update |
-| **`/signin` · `/signup` · `/forgot-password` · `/reset-password`** | **Account Auth** | Account signup/login (`scrypt`), brute-force lockout (`429`), 15-min hashed password reset tokens, session revocation &amp; RBAC isolation |
+| **`/`** | **Landing Page** | 3-plane visual overview, capabilities, 3-step install, and terms/privacy dialog |
+| **`/payment`** | **Razorpay Payment &amp; Quota Dashboard** | Live INR plans (`Free`, `Standard`, `Pro`), live Razorpay status, quota progress bar, recent billing activity feed, CLI/MCP operator key generator, and inline password update |
+| **`/signin` · `/signup`** | **Account Authentication** | `scrypt` password hashing, opaque `esc_sess_` tokens, brute-force lockout (`429 Retry-After: 900`), and scoped account isolation |
+| **`/forgot-password` · `/reset-password`** | **Self-Service Recovery** | Non-enumerating reset requests, SHA-256 hashed 15-minute single-use `esc_rst_` tokens, Resend/HTTPS webhook delivery, and automatic revocation of prior sessions |
 
-### Start the web server locally
+### 💰 Razorpay-Only INR Plans
 
-```bash
-npm run serve
-# Open http://127.0.0.1:3100
-```
-
-### Commercial Plans (Razorpay INR)
-
-| Plan | INR | Monthly Quota | Payment &amp; Access |
+| Plan | Monthly Price | Monthly Quota | What You Unlock |
 | :--- | :--- | :--- | :--- |
-| **Free** | `₹0` | `1,000 ops / mo` | Local indexing, 3D graph, CLI &amp; MCP |
-| **Standard** | `₹49 / mo` | `25,000 ops / mo` | Real-time watcher, flow trees, Razorpay UPI, QR, Cards &amp; NetBanking |
-| **Pro** | `₹149 / mo` | `100,000 ops / mo` | Cross-repo workspaces, PR blast-radius checks &amp; multi-device sync |
+| **Free** | **`₹0`** | `1,000 ops / mo` | Local indexing, 3D spatial graph, `sync`, `blast`, `trace`, CLI &amp; stdio MCP |
+| **Standard** (`POPULAR`) | **`₹49 / mo`** | `25,000 ops / mo` | Everything in Free + sub-50ms watcher (`esc watch`), control-flow trees (`esc flow`), Razorpay UPI / QR / Cards / NetBanking |
+| **Pro** (`PRO`) | **`₹149 / mo`** | `100,000 ops / mo` | Everything in Standard + cross-repo `export`, `drift` &amp; `incident` correlation, full `quality` scorecard, and multi-device sync |
 
-### Self-Host with Docker Compose &amp; HTTPS (Caddy)
+### 🔑 Password Reset Delivery Options
 
-```bash
-# 1. Copy the safe environment template and add your real keys & domain in .env
-cp .env.example .env
+- **Automated Email (Web):** Configure `RESEND_API_KEY` + `RESEND_FROM` (or HTTPS `ESC_AUTH_RESET_WEBHOOK_URL`) in `.env`. Raw tokens are **never** leaked over HTTP responses.
+- **Offline / Self-Hosted CLI Recovery (Admin):**
+  ```bash
+  # Generate a 15-minute one-time reset link & token
+  node packages/cli/dist/index.mjs auth reset-password user@example.com
 
-# 2. Launch Esc + automatic HTTPS Caddy reverse proxy with persistent storage
-docker compose up -d --build
-```
-
-> **Note:** Check [OPERATIONS.md](OPERATIONS.md) and [PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md) for HTTPS reverse-proxy, webhook setup, backups, and security checklists before going live.
+  # Or rotate a user password directly and revoke all prior sessions
+  node packages/cli/dist/index.mjs auth reset-password user@example.com --set-password "new-strong-password"
+  ```
 
 ---
 
-## 🧪 Verification Commands
+<a id="hosting"></a>
+
+## 🐳 Production Hosting (`Docker Compose` + `Caddyfile` HTTPS)
+
+Esc bundles a non-root Alpine multi-stage [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), and automatic HTTPS [Caddyfile](Caddyfile):
+
+```mermaid
+flowchart LR
+    User(["Browser / Razorpay Webhook"]) -->|"HTTPS :443 (Auto Let's Encrypt)"| Caddy["Caddy Reverse Proxy (Caddyfile)"]
+    Caddy -->|"Internal HTTP :3100"| Esc["Esc Server Container (Non-Root Node 22)"]
+    Esc --> Vol[("esc_data:/app/.esc (SQLite WAL, Users, Keys, Audits)")]
+
+    style User fill:#0f172a,stroke:#38bdf8,color:#e0f2fe
+    style Caddy fill:#064e3b,stroke:#34d399,color:#ecfdf5
+    style Esc fill:#1e1b4b,stroke:#a78bfa,color:#ede9fe
+    style Vol fill:#78350f,stroke:#fbbf24,color:#fef3c7
+```
 
 ```bash
-npm run typecheck   # TypeScript checks across workspaces
-npm run lint        # ESLint with zero warnings allowed
-npm test            # Full Vitest suite
-npm run test:e2e    # Playwright end-to-end check on Landing, Auth & Payment
+# 1. Copy environment template and populate live Razorpay, domain & admin secrets in .env
+cp .env.example .env
+
+# 2. Build and launch Esc + automatic HTTPS Caddy reverse proxy
+docker compose up -d --build
+```
+
+> [!IMPORTANT]
+> **Production Webhook Setup:** Register `https://<your-domain>/api/billing/webhook` in your Razorpay Dashboard with `RAZORPAY_WEBHOOK_SECRET` enabled for `payment.captured`, `order.paid`, and `payment.failed`. Set `ESC_REQUIRE_LIVE_BILLING=true` so unconfigured hosts fail closed with HTTP `503`.
+
+---
+
+## 🧪 CI &amp; Verification Suites
+
+GitHub Actions workflows in [ci.yml](.github/workflows/ci.yml) and [esc-pr-check.yml](.github/workflows/esc-pr-check.yml) enforce types, linting (`--max-warnings=0`), full workspace builds, `Vitest` security/billing/gate tests, `Playwright` E2E browser checks, package dry-runs, and dependency audits across Linux &amp; Windows:
+
+```bash
+npm run typecheck   # Strict TypeScript checks across all workspaces
+npm run lint        # ESLint with zero warnings permitted
+npm run build       # Builds @esc/dictionary, @esc/ui & esc-cli
+npm test            # Full Vitest suite (CLI gates, RBAC, Razorpay, Auth, Graph)
+npm run test:e2e    # Playwright end-to-end check on Landing, Auth, Forgot Password & Payment
+npm run doctor      # Verifies SQLite WAL integrity, schema v4, ledger & graph evidence
 ```
 
 ---
 
 <a id="documentation"></a>
 
-## Documentation
+## 📚 Documentation Index
 
-- **[REALTIME_USER_GUIDE.md](REALTIME_USER_GUIDE.md)** — Day-to-day workflow for live watching and agent coordination
-- **[OPERATIONS.md](OPERATIONS.md)** — Security boundaries, authentication, rate limiting, and release gates
-- **[PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md)** — Production environment variables, backups, and recovery steps
-- **[AGENTS.md](AGENTS.md)** &amp; **[CLAUDE.md](CLAUDE.md)** — Autonomous agent markers and workspace rules
-- **[docs/](docs/)** — Complete engineering architecture specifications
-- **[LICENSE](LICENSE)** — MIT License
+| Document | Focus |
+| :--- | :--- |
+| **[REALTIME_USER_GUIDE.md](REALTIME_USER_GUIDE.md)** | Live sub-50ms watcher workflow, `blast`/`trace`, and agent coordination |
+| **[PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md)** | `.env` configuration, Docker Compose + Caddy hosting, backups, and Razorpay webhooks |
+| **[OPERATIONS.md](OPERATIONS.md)** | Security boundaries, RBAC roles, OIDC JWT verification, rate limiting, and release checklist |
+| **[AGENTS.md](AGENTS.md)** &amp; **[CLAUDE.md](CLAUDE.md)** | Autonomous AI marker conventions and workspace integration rules |
+| **[docs/](docs/)** | Detailed internal engineering &amp; architecture specifications |
+| **[LICENSE](LICENSE)** | MIT License |
