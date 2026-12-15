@@ -65,6 +65,7 @@ export interface QuotaCheckResult {
   tier: SubscriptionTier
   status: PaymentStatus
   creditsRemaining: number
+  creditsRequired?: number
   monthlyQuota: number
 }
 
@@ -220,11 +221,16 @@ export function getOrInitBilling(key: KeyMetadata, projectRoot: string = process
 }
 
 /**
- * Evaluates whether an API key is eligible to perform operations based on billing & quota.
+ * Evaluates whether an API key is eligible to perform an operation costing `requiredCredits`.
  */
-export function checkQuota(key: KeyMetadata, projectRoot: string = process.cwd()): QuotaCheckResult {
+export function checkQuota(
+  key: KeyMetadata,
+  projectRoot: string = process.cwd(),
+  requiredCredits: number = 1
+): QuotaCheckResult {
   const billing = getOrInitBilling(key, projectRoot)
   const plan = BILLING_PLANS[billing.tier] || BILLING_PLANS.free
+  const needed = Math.max(0, Math.floor(requiredCredits))
 
   // Check payment status
   if (billing.status === 'past_due' || billing.status === 'unpaid') {
@@ -234,6 +240,7 @@ export function checkQuota(key: KeyMetadata, projectRoot: string = process.cwd()
       tier: billing.tier,
       status: billing.status,
       creditsRemaining: billing.creditsRemaining,
+      creditsRequired: needed,
       monthlyQuota: plan.monthlyQuota,
     }
   }
@@ -245,18 +252,23 @@ export function checkQuota(key: KeyMetadata, projectRoot: string = process.cwd()
       tier: billing.tier,
       status: billing.status,
       creditsRemaining: billing.creditsRemaining,
+      creditsRequired: needed,
       monthlyQuota: plan.monthlyQuota,
     }
   }
 
-  // Check quota (Enterprise has unlimited / 1,000,000+)
-  if (billing.creditsRemaining <= 0) {
+  if (needed > 0 && billing.creditsRemaining < needed) {
+    const reason =
+      billing.creditsRemaining <= 0
+        ? `Monthly quota exhausted (0 of ${plan.monthlyQuota.toLocaleString()} ops remaining). Upgrade via 'esc billing subscribe standard' or 'esc billing subscribe pro'.`
+        : `Insufficient quota for operation (${needed} op credits required, ${billing.creditsRemaining.toLocaleString()} remaining). Upgrade via 'esc billing subscribe standard' or 'esc billing subscribe pro'.`
     return {
       allowed: false,
-      reason: `Monthly quota exhausted (0 of ${plan.monthlyQuota.toLocaleString()} ops remaining). Upgrade with 'esc billing subscribe pro' or top up with 'esc billing topup'.`,
+      reason,
       tier: billing.tier,
       status: billing.status,
-      creditsRemaining: 0,
+      creditsRemaining: billing.creditsRemaining,
+      creditsRequired: needed,
       monthlyQuota: plan.monthlyQuota,
     }
   }
@@ -266,6 +278,7 @@ export function checkQuota(key: KeyMetadata, projectRoot: string = process.cwd()
     tier: billing.tier,
     status: billing.status,
     creditsRemaining: billing.creditsRemaining,
+    creditsRequired: needed,
     monthlyQuota: plan.monthlyQuota,
   }
 }

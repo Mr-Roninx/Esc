@@ -124,8 +124,8 @@ export async function cmdBilling(
       }
       console.log(`\nCommands:`)
       console.log(`  • Upgrade Plan: ${c.cyan('esc billing subscribe <standard|pro>')}`)
-      console.log(`  • Top Up Usage: ${c.cyan('esc billing topup <amountUsd>')}`)
-      console.log(`  • Manage Cards: ${c.cyan('esc billing portal')}\n`)
+      console.log(`  • Billing Info: ${c.cyan('esc billing portal')}`)
+      console.log(`  • Usage Ledger: ${c.cyan('esc billing usage')}\n`)
       break
     }
 

@@ -44,6 +44,7 @@ import { cmdUsecase } from '../commands/usecase';
 import { cmdQuery } from '../commands/query';
 import { cmdFile } from '../commands/file';
 import { cmdQuality } from '../commands/quality';
+import { cmdGate } from '../commands/gate';
 import { cmdConfig } from '../commands/config-cmd';
 import { cmdBackup } from '../commands/backup';
 
@@ -677,7 +678,8 @@ export function createDefaultDispatcher(): CliDispatcher {
       'esc auth reset-password builder@example.com --set-password "new-strong-password"',
     ],
     handler: async (args, opts) => {
-      await cmdAuth(args, opts);
+      const rootArg = typeof opts['project-root'] === 'string' ? opts['project-root'] : undefined;
+      await cmdAuth(args, opts, rootArg);
     },
   });
 
@@ -701,7 +703,8 @@ export function createDefaultDispatcher(): CliDispatcher {
       'esc billing simulate checkout_completed --tier pro',
     ],
     handler: async (args, opts) => {
-      await cmdBilling(args, opts);
+      const rootArg = typeof opts['project-root'] === 'string' ? opts['project-root'] : undefined;
+      await cmdBilling(args, opts, rootArg);
     },
   });
 
@@ -927,6 +930,27 @@ export function createDefaultDispatcher(): CliDispatcher {
     examples: ['esc interactive', 'esc shell'],
     handler: async () => {
       await startInteractiveShell(d);
+    },
+  });
+
+  d.register({
+    name: 'gate',
+    category: 'system',
+    summary: 'Inspect CLI role, plan tier, quota gates, and gate audit logs',
+    usage: 'esc gate <check|policies|audit> [command]',
+    options: [
+      { name: 'json', type: 'boolean', description: 'Output structured JSON' },
+      { name: 'limit', type: 'number', description: 'Number of audit entries to display' },
+    ],
+    examples: [
+      'esc gate check rebuild',
+      'esc gate check export --json',
+      'esc gate policies',
+      'esc gate audit --limit 20',
+    ],
+    handler: async (args, opts) => {
+      const rootArg = typeof opts['project-root'] === 'string' ? opts['project-root'] : undefined;
+      await cmdGate(args, opts, rootArg);
     },
   });
 

@@ -4,9 +4,8 @@
 
 import { c, banner, table, badge } from './terminal'
 import { findClosestCommand } from './fuzzy'
-import { loadConfig } from '../config'
-import { validateKey, findKeyByToken } from '../commands/key'
-import { checkQuota, consumeQuota } from '../billing/quota'
+import { consumeQuota } from '../billing/quota'
+import { evaluateCliGates, recordCliGateAudit } from './gates'
 
 export type CommandCategory = 'core' | 'realtime' | 'analysis' | 'agent' | 'system'
 
@@ -251,73 +250,93 @@ export class CliDispatcher {
       return failExit(`Unknown command: ${parsed.command}`)
     }
 
-    // Strict API Key Authentication & Billing Gatekeeper
-    const EXEMPT_COMMANDS = new Set([
-      'init',
-      'api',
-      'key',
-      'interactive',
-      'shell',
-      'tui',
-    ])
-    const isSelfServiceBillingRead =
-      ['billing', 'pay', 'sub', 'upgrade'].includes(cmdDef.name) &&
-      ['plans', 'status', 'subscribe', 'portal'].includes(parsed.args[0] || 'status')
+    // 5-Layer Security, Role RBAC, Tier Entitlement & Weighted Quota Gatekeeper
+    const projectRoot = dispatchOptions.projectRoot || process.cwd()
+    const decision = evaluateCliGates({
+      commandName: cmdDef.name,
+      args: parsed.args,
+      options: parsed.options,
+      projectRoot,
+      skipAuth: dispatchOptions.skipAuth,
+    })
 
-    if (
-      !EXEMPT_COMMANDS.has(cmdDef.name) &&
-      !isSelfServiceBillingRead &&
-      !dispatchOptions.skipAuth
-    ) {
-      const projectRoot = dispatchOptions.projectRoot || process.cwd()
-      const config = loadConfig({}, projectRoot)
+    if (decision.requireApiKey && !decision.policy.skipAuth) {
+      recordCliGateAudit(projectRoot, {
+        ts: new Date().toISOString(),
+        command: cmdDef.name,
+        subcommand: parsed.args[0],
+        allowed: decision.allowed,
+        blockedBy: decision.blockedBy,
+        keyId: decision.keyId,
+        role: decision.role,
+        tier: decision.tier,
+        creditsRequired: decision.creditsRequired,
+        creditsRemaining: decision.creditsRemaining,
+        reason: decision.reason,
+      })
+    }
 
-      if (config.requireApiKey) {
-        const candidateToken =
-          parsed.options['api-key'] ||
-          parsed.options.apiKey ||
-          process.env.ESC_API_KEY ||
-          config.apiKey
-
-        if (!candidateToken || !validateKey(String(candidateToken), projectRoot)) {
-          console.error(
-            `\n${badge('fail')} ${c.bold(c.red('Authentication Required: Only a valid API key is able to use Esc.'))}`
-          )
-          console.error(`\n  ${c.dim('Error:')} Missing or invalid API key for command '${c.cyan(cmdDef.name)}'.`)
-          console.error(`  ${c.dim('To configure a valid key, run:')} ${c.cyan('esc api set <your-api-key>')}`)
-          console.error(`  ${c.dim('Or generate an active key with:')} ${c.cyan('esc api generate')}`)
-          console.error(`  ${c.dim('Or provide via CLI flag or environment variable:')}`)
-          console.error(`    ${c.white('esc ' + rawArgv.join(' ') + ' --api-key <key>')}`)
-          const envHint =
-            process.platform === 'win32'
-              ? 'set ESC_API_KEY=<key>  (PowerShell: $env:ESC_API_KEY="<key>")'
-              : 'export ESC_API_KEY=<key>'
-          console.error(`    ${c.white(envHint)}\n`)
-          return failExit(`Authentication required for command '${cmdDef.name}'`)
-        }
-
-        // Validate billing subscription and quota limits
-        const keyMeta = findKeyByToken(String(candidateToken), projectRoot)
-        if (keyMeta) {
-          const quota = checkQuota(keyMeta, projectRoot)
-          if (!quota.allowed) {
-            console.error(
-              `\n${badge('fail')} ${c.bold(c.red('Subscription / Quota Guard: Execution Blocked'))}`
-            )
-            console.error(`\n  ${c.dim('Reason:')} ${quota.reason}`)
-            console.error(`  ${c.dim('To upgrade tier:')} ${c.cyan('esc billing subscribe pro')}`)
-            console.error(`  ${c.dim('To top up credits:')} ${c.cyan('esc billing topup 10')}\n`)
-            return failExit(`Subscription / Quota Guard: ${quota.reason}`)
-          }
-
-          // Consume 1 operational credit with command identifier
-          consumeQuota(keyMeta.id, 1, projectRoot, `cli:${cmdDef.name}`)
-        }
+    if (!decision.allowed) {
+      if (parsed.options.json) {
+        console.error(
+          JSON.stringify({
+            ok: false,
+            gate: decision.blockedBy,
+            command: cmdDef.name,
+            reason: decision.reason,
+            requiredRole: decision.requiredRole,
+            requiredTier: decision.requiredTier,
+            creditsRequired: decision.creditsRequired,
+            creditsRemaining: decision.creditsRemaining ?? 0,
+            remediation: decision.remediation,
+          })
+        )
+        return failExit(`${decision.blockedBy || 'gate'}: ${decision.reason}`)
       }
+
+      if (decision.blockedBy === 'auth') {
+        console.error(
+          `\n${badge('fail')} ${c.bold(c.red('Authentication Required: Only a valid API key is able to use Esc.'))}`
+        )
+        console.error(`\n  ${c.dim('Error:')} ${decision.reason}`)
+        console.error(`  ${c.dim('To configure a valid key, run:')} ${c.cyan('esc api set <your-api-key>')}`)
+        console.error(`  ${c.dim('Or generate an active key with:')} ${c.cyan('esc api generate')}`)
+        console.error(`  ${c.dim('Or provide via CLI flag or environment variable:')}`)
+        console.error(`    ${c.white('esc ' + rawArgv.join(' ') + ' --api-key <key>')}`)
+        const envHint =
+          process.platform === 'win32'
+            ? 'set ESC_API_KEY=<key>  (PowerShell: $env:ESC_API_KEY="<key>")'
+            : 'export ESC_API_KEY=<key>'
+        console.error(`    ${c.white(envHint)}\n`)
+        return failExit(`Authentication required for command '${cmdDef.name}'`)
+      }
+
+      const gateTitle =
+        decision.blockedBy === 'rbac'
+          ? 'Role Permission Gate: Execution Blocked'
+          : decision.blockedBy === 'tier'
+            ? 'Plan Entitlement Gate: Upgrade Required'
+            : 'Subscription / Quota Guard: Execution Blocked'
+
+      console.error(`\n${badge('fail')} ${c.bold(c.red(gateTitle))}`)
+      console.error(`\n  ${c.dim('Reason:')} ${decision.reason}`)
+      if (decision.remediation) {
+        console.error(`  ${c.dim('Next step:')} ${c.cyan(decision.remediation)}`)
+      }
+      console.error(`  ${c.dim('Inspect gate policy:')} ${c.cyan(`esc gate check ${cmdDef.name}`)}\n`)
+      return failExit(`${gateTitle}: ${decision.reason}`)
+    }
+
+    if (decision.keyId && decision.creditsRequired > 0) {
+      consumeQuota(decision.keyId, decision.creditsRequired, projectRoot, `cli:${cmdDef.name}`)
     }
 
     try {
-      await cmdDef.handler(parsed.args, parsed.options)
+      const handlerOptions =
+        dispatchOptions.projectRoot && !parsed.options['project-root']
+          ? { ...parsed.options, 'project-root': dispatchOptions.projectRoot }
+          : parsed.options
+      await cmdDef.handler(parsed.args, handlerOptions)
     } catch (err) {
       if (err instanceof CliExitError) {
         if (dispatchOptions.throwOnExit) throw err
