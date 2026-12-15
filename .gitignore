@@ -1,0 +1,56 @@
+# Node & Workspaces
+node_modules/
+dist/
+**/dist/
+**/node_modules/
+npm-debug.log*
+
+# Esc Data Tier Separation
+.esc/config.json
+.esc/*.sqlite*
+.esc/*.bak
+.esc/keys.json
+.esc/users.json
+.esc/sessions.json
+.esc/audit.log
+.esc/audit.log.*
+.esc/billing-audit.jsonl
+.esc/HEAD
+.esc/project.json
+.esc/quality-report.json
+.esc/backups/
+.esc/bench-eval/
+.esc/cache/
+.esc/config/
+.esc/decisions/
+.esc/graph/
+.esc/history/
+.esc/ledger/
+.esc/locks/
+.esc/operations/
+.esc/revisions/
+.esc/rules/
+.esc/sessions/
+.esc/sync/
+.esc/tasks/
+.esc/tmp/
+.esc/views/
+
+# Esc Runtime & Watcher Leases
+.esc/daemon.*
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# OS & Generated Test Artifacts
+.DS_Store
+Thumbs.db
+shots/
+packages/cli/ui-dist/
+fixtures/talenttwin-runtime-*/
+.playwright-cli/
+artifacts/
+esc-audit-*/
+typecheck.txt

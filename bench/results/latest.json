@@ -1,0 +1,210 @@
+{
+  "generatedAt": "2026-12-14T08:51:00.731Z",
+  "results": [
+    {
+      "id": "m1-task-1",
+      "name": "Exact Route Retrieval",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 3,
+        "baselineCount": 3,
+        "tokens": 27,
+        "baselineTokens": 16,
+        "latencyMs": 9.808500000000038
+      },
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.8,
+        "max_tokens": 500,
+        "max_latency_ms": 300
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-2",
+      "name": "Symbol Extraction",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 7,
+        "baselineCount": 7,
+        "tokens": 45,
+        "baselineTokens": 37,
+        "latencyMs": 25.095500000000015,
+        "minSignatureLength": 14
+      },
+      "thresholds": {
+        "precision": 0.9,
+        "recall": 0.85,
+        "min_signature_length": 3
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-3",
+      "name": "Env Var Discovery",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 3,
+        "baselineCount": 3,
+        "tokens": 24,
+        "baselineTokens": 24,
+        "latencyMs": 8.605500000000006,
+        "codeAccuracy": 1,
+        "exampleAccuracy": 1
+      },
+      "thresholds": {
+        "precision": 0.9,
+        "recall": 0.85,
+        "code_accuracy": 0.95,
+        "example_accuracy": 0.9
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-4",
+      "name": "Auth Signal Detection",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 4,
+        "baselineCount": 4,
+        "tokens": 31,
+        "baselineTokens": 65,
+        "latencyMs": 6.8202,
+        "authLevelAccuracy": 1
+      },
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.8,
+        "auth_level_accuracy": 0.8
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-5",
+      "name": "Model/Table Discovery",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 3,
+        "baselineCount": 3,
+        "tokens": 22,
+        "baselineTokens": 22,
+        "latencyMs": 2.222000000000037,
+        "tenantKeyAccuracy": 1
+      },
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.8,
+        "tenant_key_accuracy": 0.85
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-6",
+      "name": "Dependency Edge Detection",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 13,
+        "baselineCount": 13,
+        "tokens": 213,
+        "baselineTokens": 213,
+        "latencyMs": 14.259299999999996
+      },
+      "thresholds": {
+        "precision": 0.9,
+        "recall": 0.85,
+        "max_latency_ms": 1500
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-7",
+      "name": "Express API Route & Flow Discovery",
+      "fixture": "fixtures/express-api",
+      "files": 9,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 5,
+        "baselineCount": 5,
+        "tokens": 41,
+        "baselineTokens": 23,
+        "latencyMs": 2.129599999999982
+      },
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.8,
+        "max_tokens": 500
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-8",
+      "name": "Token Budget Compliance",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 1,
+        "baselineCount": 1,
+        "tokens": 77,
+        "baselineTokens": 77,
+        "latencyMs": 36.962099999999964,
+        "budgetCompliance": 1
+      },
+      "thresholds": {
+        "budget_compliance": 1,
+        "max_tokens": 500
+      },
+      "passed": true,
+      "failures": []
+    },
+    {
+      "id": "m1-task-9",
+      "name": "Incremental Sync Idempotency",
+      "fixture": "fixtures/nextjs-saas",
+      "files": 8,
+      "metrics": {
+        "precision": 1,
+        "recall": 1,
+        "escCount": 1,
+        "baselineCount": 1,
+        "tokens": 3,
+        "baselineTokens": 3,
+        "latencyMs": 374.659,
+        "idempotencyRate": 1
+      },
+      "thresholds": {
+        "idempotency_rate": 1,
+        "max_latency_ms": 5000
+      },
+      "passed": true,
+      "failures": []
+    }
+  ]
+}

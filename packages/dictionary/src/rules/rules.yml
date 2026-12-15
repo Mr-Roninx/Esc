@@ -1,0 +1,18 @@
+when:
+  - type: "missing-auth"
+    severity: "error"
+    severity: "warn"
+
+require:
+  - type: "tenant-filter"
+    severity: "error"
+    severity: "warn"
+
+forbid:
+  - type: "hardcoded-secrets"
+    severity: "error"
+    severity: "critical"
+
+suggest:
+  - type: "unused-import"
+    severity: "info"

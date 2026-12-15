@@ -1,0 +1,11 @@
+node_modules/
+dist/
+**/dist/
+**/node_modules/
+npm-debug.log*
+
+# Local credentials and project state
+.env
+.env.local
+.env.*.local
+.esc/

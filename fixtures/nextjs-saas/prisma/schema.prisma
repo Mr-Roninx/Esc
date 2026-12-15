@@ -1,0 +1,31 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Organization {
+  id        String @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+  users     User[]
+}
+
+model User {
+  id             String @id @default(cuid())
+  organizationId String
+  email          String @unique
+  name           String?
+  role           String @default("member")
+  organization   Organization @relation(fields: [organizationId], references: [id])
+}
+
+model Subscription {
+  id             String @id @default(cuid())
+  organizationId String
+  plan           String @default("pro")
+  status         String @default("active")
+}

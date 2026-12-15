@@ -1,0 +1,16 @@
+{
+  "ki-sync": {
+    "PostToolUse": [
+      {
+        "matcher": "write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell -ExecutionPolicy Bypass -File .agents/scripts/ki-sync-check.ps1",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

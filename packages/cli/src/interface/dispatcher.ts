@@ -1,0 +1,428 @@
+/**
+ * Esc Command Registry & Dispatcher
+ */
+
+import { c, banner, table, badge } from './terminal'
+import { findClosestCommand } from './fuzzy'
+import { loadConfig } from '../config'
+import { validateKey, findKeyByToken } from '../commands/key'
+import { checkQuota, consumeQuota } from '../billing/quota'
+
+export type CommandCategory = 'core' | 'realtime' | 'analysis' | 'agent' | 'system'
+
+export interface CommandOption {
+  name: string
+  short?: string
+  description: string
+  type?: 'boolean' | 'string' | 'number'
+}
+
+export interface CommandDefinition {
+  name: string
+  aliases?: string[]
+  category: CommandCategory
+  summary: string
+  usage: string
+  options?: CommandOption[]
+  examples?: string[]
+  handler: (args: string[], options: Record<string, any>) => Promise<void>
+}
+
+export interface ParsedArgs {
+  command?: string
+  args: string[]
+  options: Record<string, any>
+}
+
+export class CliExitError extends Error {
+  public readonly exitCode: number
+
+  constructor(exitCode: number, message: string) {
+    super(message)
+    this.name = 'CliExitError'
+    this.exitCode = exitCode
+  }
+}
+
+const GLOBAL_BOOLEAN_FLAGS = new Set([
+  'help',
+  'h',
+  'version',
+  'v',
+  'no-llm',
+  'json',
+  'yes',
+  'y',
+  'dry-run',
+  'auto',
+  'force',
+  'full',
+  'daemon',
+  'd',
+  'tunnel',
+  'allow-write',
+  'stop',
+  'run',
+  'quick',
+])
+
+export class CliDispatcher {
+  private commands = new Map<string, CommandDefinition>()
+  private aliasMap = new Map<string, string>()
+
+  public register(cmd: CommandDefinition): this {
+    this.commands.set(cmd.name, cmd)
+    if (cmd.aliases) {
+      for (const alias of cmd.aliases) {
+        this.aliasMap.set(alias, cmd.name)
+      }
+    }
+    return this
+  }
+
+  public getCommand(name: string): CommandDefinition | undefined {
+    const resolvedName = this.aliasMap.get(name) || name
+    return this.commands.get(resolvedName)
+  }
+
+  public getAllCommands(): CommandDefinition[] {
+    return Array.from(this.commands.values())
+  }
+
+  private getBooleanOptionNames(cmdDef?: CommandDefinition): Set<string> {
+    const bools = new Set(GLOBAL_BOOLEAN_FLAGS)
+    if (cmdDef?.options) {
+      for (const opt of cmdDef.options) {
+        const cleanShort = opt.short ? opt.short.replace(/^-+/, '') : undefined
+        if (opt.type === 'boolean') {
+          bools.add(opt.name)
+          if (cleanShort) bools.add(cleanShort)
+        } else if (opt.type === 'string' || opt.type === 'number') {
+          bools.delete(opt.name)
+          if (cleanShort) bools.delete(cleanShort)
+        }
+      }
+    }
+    return bools
+  }
+
+  private getValueOptionNames(cmdDef?: CommandDefinition): Set<string> {
+    const vals = new Set<string>(['api-key', 'apiKey', 'project-root'])
+    if (cmdDef?.options) {
+      for (const opt of cmdDef.options) {
+        if (opt.type === 'string' || opt.type === 'number') {
+          vals.add(opt.name)
+          if (opt.short) vals.add(opt.short.replace(/^-+/, ''))
+        }
+      }
+    }
+    return vals
+  }
+
+  public parseArgs(argv: string[]): ParsedArgs {
+    const options: Record<string, any> = {}
+    const positional: string[] = []
+    let command: string | undefined
+
+    // Locate command token first (supporting both `esc cmd ...` and `esc --flag val cmd ...`)
+    let cmdTokenIndex = -1
+    if (argv.length > 0 && !argv[0].startsWith('-')) {
+      command = argv[0]
+      cmdTokenIndex = 0
+    } else {
+      for (let k = 0; k < argv.length; k++) {
+        const tok = argv[k]
+        if (tok === '--') break
+        if (!tok.startsWith('-')) {
+          const prev = k > 0 ? argv[k - 1] : undefined
+          const prevKey =
+            prev && prev.startsWith('--') && !prev.includes('=')
+              ? prev.slice(2)
+              : prev && prev.startsWith('-') && prev.length === 2
+                ? prev.slice(1)
+                : undefined
+          if (!prevKey || GLOBAL_BOOLEAN_FLAGS.has(prevKey)) {
+            command = tok
+            cmdTokenIndex = k
+            break
+          }
+        }
+      }
+    }
+
+    const cmdDef = command ? this.getCommand(command) : undefined
+    const booleanFlags = this.getBooleanOptionNames(cmdDef)
+    const valueFlags = this.getValueOptionNames(cmdDef)
+
+    for (let i = 0; i < argv.length; i++) {
+      if (i === cmdTokenIndex) continue
+      const arg = argv[i]
+      if (arg === '--') {
+        positional.push(...argv.slice(i + 1))
+        break
+      }
+      if (arg.startsWith('--')) {
+        const eqIdx = arg.indexOf('=')
+        if (eqIdx !== -1) {
+          const key = arg.slice(2, eqIdx)
+          const val = arg.slice(eqIdx + 1)
+          options[key] = val
+        } else {
+          const key = arg.slice(2)
+          const next = argv[i + 1]
+          const isExplicitBool = booleanFlags.has(key) && !valueFlags.has(key)
+          if (!isExplicitBool && next !== undefined && !next.startsWith('-')) {
+            options[key] = next
+            i++
+          } else {
+            options[key] = true
+          }
+        }
+      } else if (arg.startsWith('-') && arg.length === 2) {
+        const key = arg.slice(1)
+        const next = argv[i + 1]
+        const isExplicitBool = booleanFlags.has(key) && !valueFlags.has(key)
+        if (!isExplicitBool && next !== undefined && !next.startsWith('-')) {
+          options[key] = next
+          i++
+        } else {
+          options[key] = true
+        }
+      } else {
+        positional.push(arg)
+      }
+    }
+
+    return { command, args: positional, options }
+  }
+
+  public async dispatch(
+    rawArgv: string[],
+    dispatchOptions: {
+      projectRoot?: string
+      skipAuth?: boolean
+      throwOnExit?: boolean
+    } = {}
+  ): Promise<void> {
+    const parsed = this.parseArgs(rawArgv)
+
+    const failExit = (message: string): never => {
+      if (dispatchOptions.throwOnExit) {
+        throw new CliExitError(1, message)
+      }
+      process.exit(1)
+    }
+
+    if ((parsed.options.version || parsed.options.v) && !parsed.command) {
+      console.log('Esc v1.3.0')
+      return
+    }
+
+    if (parsed.options.help || parsed.options.h || !parsed.command) {
+      if (parsed.command) {
+        console.log(this.renderCommandHelp(parsed.command))
+      } else {
+        console.log(this.renderHelp())
+      }
+      return
+    }
+
+    if (parsed.options.version || parsed.options.v) {
+      console.log('Esc v1.3.0')
+      return
+    }
+
+    const cmdDef = this.getCommand(parsed.command)
+
+    if (!cmdDef) {
+      const allNames = [
+        ...Array.from(this.commands.keys()),
+        ...Array.from(this.aliasMap.keys()),
+      ]
+      const suggestion = findClosestCommand(parsed.command, allNames)
+
+      console.error(
+        `${badge('fail')} Unknown command: ${c.bold(c.red(parsed.command))}`
+      )
+      if (suggestion) {
+        console.error(`\n  Did you mean: ${c.bold(c.cyan(`esc ${suggestion}`))}?`)
+      }
+      console.error(`\nRun ${c.cyan('esc --help')} for available commands.\n`)
+      return failExit(`Unknown command: ${parsed.command}`)
+    }
+
+    // Strict API Key Authentication & Billing Gatekeeper
+    const EXEMPT_COMMANDS = new Set([
+      'init',
+      'api',
+      'key',
+      'interactive',
+      'shell',
+      'tui',
+    ])
+    const isSelfServiceBillingRead =
+      ['billing', 'pay', 'sub', 'upgrade'].includes(cmdDef.name) &&
+      ['plans', 'status', 'subscribe', 'portal'].includes(parsed.args[0] || 'status')
+
+    if (
+      !EXEMPT_COMMANDS.has(cmdDef.name) &&
+      !isSelfServiceBillingRead &&
+      !dispatchOptions.skipAuth
+    ) {
+      const projectRoot = dispatchOptions.projectRoot || process.cwd()
+      const config = loadConfig({}, projectRoot)
+
+      if (config.requireApiKey) {
+        const candidateToken =
+          parsed.options['api-key'] ||
+          parsed.options.apiKey ||
+          process.env.ESC_API_KEY ||
+          config.apiKey
+
+        if (!candidateToken || !validateKey(String(candidateToken), projectRoot)) {
+          console.error(
+            `\n${badge('fail')} ${c.bold(c.red('Authentication Required: Only a valid API key is able to use Esc.'))}`
+          )
+          console.error(`\n  ${c.dim('Error:')} Missing or invalid API key for command '${c.cyan(cmdDef.name)}'.`)
+          console.error(`  ${c.dim('To configure a valid key, run:')} ${c.cyan('esc api set <your-api-key>')}`)
+          console.error(`  ${c.dim('Or generate an active key with:')} ${c.cyan('esc api generate')}`)
+          console.error(`  ${c.dim('Or provide via CLI flag or environment variable:')}`)
+          console.error(`    ${c.white('esc ' + rawArgv.join(' ') + ' --api-key <key>')}`)
+          const envHint =
+            process.platform === 'win32'
+              ? 'set ESC_API_KEY=<key>  (PowerShell: $env:ESC_API_KEY="<key>")'
+              : 'export ESC_API_KEY=<key>'
+          console.error(`    ${c.white(envHint)}\n`)
+          return failExit(`Authentication required for command '${cmdDef.name}'`)
+        }
+
+        // Validate billing subscription and quota limits
+        const keyMeta = findKeyByToken(String(candidateToken), projectRoot)
+        if (keyMeta) {
+          const quota = checkQuota(keyMeta, projectRoot)
+          if (!quota.allowed) {
+            console.error(
+              `\n${badge('fail')} ${c.bold(c.red('Subscription / Quota Guard: Execution Blocked'))}`
+            )
+            console.error(`\n  ${c.dim('Reason:')} ${quota.reason}`)
+            console.error(`  ${c.dim('To upgrade tier:')} ${c.cyan('esc billing subscribe pro')}`)
+            console.error(`  ${c.dim('To top up credits:')} ${c.cyan('esc billing topup 10')}\n`)
+            return failExit(`Subscription / Quota Guard: ${quota.reason}`)
+          }
+
+          // Consume 1 operational credit with command identifier
+          consumeQuota(keyMeta.id, 1, projectRoot, `cli:${cmdDef.name}`)
+        }
+      }
+    }
+
+    try {
+      await cmdDef.handler(parsed.args, parsed.options)
+    } catch (err) {
+      if (err instanceof CliExitError) {
+        if (dispatchOptions.throwOnExit) throw err
+        process.exit(err.exitCode)
+      }
+      console.error(`${badge('fail')} Error: ${(err as Error).message}`)
+      return failExit((err as Error).message)
+    }
+  }
+
+  public renderHelp(categoryFilter?: CommandCategory): string {
+    const lines: string[] = []
+    lines.push(banner('1.3.0'))
+    lines.push('')
+    lines.push(
+      `${c.bold('USAGE:')} ${c.cyan('esc')} ${c.yellow('[command]')} ${c.dim('[options] [arguments]')}`
+    )
+    lines.push('')
+
+    const categoryTitles: Record<CommandCategory, string> = {
+      core: '⚡ CORE KNOWLEDGE OPERATIONS',
+      realtime: '⏱️  REAL-TIME & HYBRID SYNC',
+      analysis: '🔍 ARCHITECTURE & SEMANTIC ANALYSIS',
+      agent: '🤖 AGENT MEMORY & COLLABORATION',
+      system: '🛡️  HEALTH, INTEGRITY & SYSTEM',
+    }
+
+    const categories: CommandCategory[] = [
+      'core',
+      'realtime',
+      'analysis',
+      'agent',
+      'system',
+    ]
+
+    for (const cat of categories) {
+      if (categoryFilter && categoryFilter !== cat) continue
+
+      const catCommands = Array.from(this.commands.values()).filter(
+        (c) => c.category === cat
+      )
+      if (catCommands.length === 0) continue
+
+      lines.push(c.bold(c.cyan(categoryTitles[cat])))
+
+      const rows: string[][] = catCommands.map((cmd) => {
+        const namePart = `${c.bold(c.white(cmd.name))}${cmd.aliases ? c.dim(` (${cmd.aliases.join(', ')})`) : ''}`
+        return [namePart, c.gray(cmd.summary)]
+      })
+
+      lines.push(table(['Command', 'Description'], rows, { colWidths: [24, 60] }))
+      lines.push('')
+    }
+
+    lines.push(`${c.bold('GLOBAL FLAGS:')}`)
+    lines.push(`  ${c.cyan('--help, -h')}       Show help for command or all commands`)
+    lines.push(`  ${c.cyan('--json')}           Output results formatted as JSON`)
+    lines.push(`  ${c.cyan('--no-llm')}         Run offline without LLM API calls`)
+    lines.push(`  ${c.cyan('--yes, -y')}        Skip interactive confirmation prompts`)
+    lines.push('')
+    lines.push(
+      `${c.dim('Run')} ${c.cyan('esc <command> --help')} ${c.dim('for detailed options on any command.')}`
+    )
+    lines.push(
+      `${c.dim('Run')} ${c.cyan('esc interactive')} ${c.dim('to launch the interactive terminal shell.')}`
+    )
+    lines.push('')
+
+    return lines.join('\n')
+  }
+
+  public renderCommandHelp(commandName: string): string {
+    const cmd = this.getCommand(commandName)
+    if (!cmd) {
+      return `Unknown command: ${commandName}`
+    }
+
+    const lines: string[] = []
+    lines.push(`${c.bold(c.brightCyan(cmd.name.toUpperCase()))} - ${cmd.summary}`)
+    lines.push('')
+    lines.push(`${c.bold('USAGE:')} ${c.cyan(cmd.usage)}`)
+    lines.push('')
+
+    if (cmd.aliases && cmd.aliases.length > 0) {
+      lines.push(`${c.bold('ALIASES:')} ${cmd.aliases.join(', ')}`)
+      lines.push('')
+    }
+
+    if (cmd.options && cmd.options.length > 0) {
+      lines.push(`${c.bold('OPTIONS:')}`)
+      for (const opt of cmd.options) {
+        const flag = opt.short ? `${opt.short}, --${opt.name}` : `--${opt.name}`
+        lines.push(`  ${c.cyan(flag.padEnd(20))} ${c.gray(opt.description)}`)
+      }
+      lines.push('')
+    }
+
+    if (cmd.examples && cmd.examples.length > 0) {
+      lines.push(`${c.bold('EXAMPLES:')}`)
+      for (const ex of cmd.examples) {
+        lines.push(`  ${c.dim('$')} ${c.white(ex)}`)
+      }
+      lines.push('')
+    }
+
+    return lines.join('\n')
+  }
+}

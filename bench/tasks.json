@@ -1,0 +1,121 @@
+{
+  "tasks": [
+    {
+      "id": "m1-task-1",
+      "name": "Exact Route Retrieval",
+      "description": "Find all Express/Next.js routes in a medium-sized SaaS application",
+      "baseline": "grep -r 'app\\.get\\|app\\.post\\|router\\.get' --include='*.ts' --include='*.js' .",
+      "measure": ["precision", "recall", "tokens", "latency"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.80,
+        "max_tokens": 500,
+        "max_latency_ms": 300
+      }
+    },
+    {
+      "id": "m1-task-2",
+      "name": "Symbol Extraction",
+      "description": "Extract all function/class symbols with signatures from a TypeScript codebase",
+      "baseline": "ctags -R . || grep -n 'function\\|class' --include='*.ts' -r . | head -50",
+      "measure": ["precision", "recall", "signature_quality"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "precision": 0.90,
+        "recall": 0.85,
+        "min_signature_length": 3
+      }
+    },
+    {
+      "id": "m1-task-3",
+      "name": "Env Var Discovery",
+      "description": "Find all process.env usage and .env.example references",
+      "baseline": "grep -rn 'process\\.env\\|\\.env\\.example' --include='*.ts' --include='*.js' .",
+      "measure": ["precision", "recall", "code_vs_example"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "precision": 0.90,
+        "recall": 0.85,
+        "code_accuracy": 0.95,
+        "example_accuracy": 0.90
+      }
+    },
+    {
+      "id": "m1-task-4",
+      "name": "Auth Signal Detection",
+      "description": "Detect auth middleware, getSession, auth(), getServerSession patterns",
+      "baseline": "grep -rn 'getSession\\|auth()[^(]*\\|withAuth\\|getServerSession' --include='*.ts' --include='*.js' .",
+      "measure": ["precision", "recall", "auth_level_accuracy"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.80,
+        "auth_level_accuracy": 0.80
+      }
+    },
+    {
+      "id": "m1-task-5",
+      "name": "Model/Table Discovery",
+      "description": "Find Prisma/Drizzle model definitions and their columns",
+      "baseline": "grep -rn 'model\\|pgTable\\|schema(' --include='*.ts' --include='*.js' .",
+      "measure": ["precision", "recall", "tenant_key_accuracy"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.80,
+        "tenant_key_accuracy": 0.85
+      }
+    },
+    {
+      "id": "m1-task-6",
+      "name": "Dependency Edge Detection",
+      "description": "Extract import/dependency edges across modules in nextjs-saas",
+      "baseline": "grep -rn 'from' --include='*.ts' --include='*.tsx' .",
+      "measure": ["precision", "recall", "latency"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "precision": 0.90,
+        "recall": 0.85,
+        "max_latency_ms": 1500
+      }
+    },
+    {
+      "id": "m1-task-7",
+      "name": "Express API Route & Flow Discovery",
+      "description": "Extract Express router endpoints and control flows in express-api",
+      "baseline": "grep -rn 'app\\.get\\|app\\.post' --include='*.ts' --include='*.js' .",
+      "measure": ["precision", "recall", "max_tokens"],
+      "fixture": "fixtures/express-api",
+      "thresholds": {
+        "precision": 0.85,
+        "recall": 0.80,
+        "max_tokens": 500
+      }
+    },
+    {
+      "id": "m1-task-8",
+      "name": "Token Budget Compliance",
+      "description": "Verify TaskAwareRetriever/Packer respects requested context token budgets",
+      "baseline": "wc -c",
+      "measure": ["budget_compliance", "max_tokens"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "budget_compliance": 1.0,
+        "max_tokens": 500
+      }
+    },
+    {
+      "id": "m1-task-9",
+      "name": "Incremental Sync Idempotency",
+      "description": "Verify second incremental Pipeline run without changes performs zero file changes",
+      "baseline": "diff -r",
+      "measure": ["idempotency_rate"],
+      "fixture": "fixtures/nextjs-saas",
+      "thresholds": {
+        "idempotency_rate": 1.0,
+        "max_latency_ms": 5000
+      }
+    }
+  ]
+}
