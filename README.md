@@ -289,8 +289,8 @@ Esc includes a local &amp; deployable 3-page dark-obsidian web application serve
 | Route | Purpose | Key Features |
 | :--- | :--- | :--- |
 | **`/`** | **Landing** | Clear overview, 3-plane explanation, core capabilities, and 3-step install |
-| **`/payment`** | **Payment** | Live plans (`GET /api/billing/plans`), `INR (₹)` / `USD ($)` switch, Razorpay &amp; Stripe checkout, quota meter |
-| **`/signin` · `/signup`** | **Account Auth** | Local account signup/login (`scrypt` + opaque `esc_sess_` tokens), brute-force lockout (`429`), RBAC isolation |
+| **`/payment`** | **Payment Dashboard** | Live INR plans (`GET /api/billing/plans`), Razorpay checkout, quota progress bar, billing activity &amp; password update |
+| **`/signin` · `/signup` · `/forgot-password` · `/reset-password`** | **Account Auth** | Account signup/login (`scrypt`), brute-force lockout (`429`), 15-min hashed password reset tokens, session revocation &amp; RBAC isolation |
 
 ### Start the web server locally
 
@@ -299,25 +299,22 @@ npm run serve
 # Open http://127.0.0.1:3100
 ```
 
-### Commercial Plans
+### Commercial Plans (Razorpay INR)
 
-| Plan | INR | USD | Monthly Quota | Payment &amp; Access |
-| :--- | :--- | :--- | :--- | :--- |
-| **Free Community** | `₹0` | `$0` | `1,000 ops / mo` | Local indexing, 3D graph, CLI &amp; MCP |
-| **Launch Special** | `₹49 / mo` | `$0.60 / mo` | `25,000 ops / mo` | Instant Razorpay UPI, QR, Cards &amp; NetBanking |
-| **Pro Developer** | `₹2,499 / mo` | `$29 / mo` | `25,000 ops / mo` | Unlimited local projects &amp; priority support |
-| **Team Collaboration** | `₹7,999 / mo` | `$99 / mo` | `100,000 ops / mo` | Multi-agent locks, 5 seats, webhooks |
-| **Enterprise Scale** | `₹39,999 / mo` | `$499 / mo` | `1,000,000 ops / mo` | Compliance ledger export &amp; SLA |
+| Plan | INR | Monthly Quota | Payment &amp; Access |
+| :--- | :--- | :--- | :--- |
+| **Free** | `₹0` | `1,000 ops / mo` | Local indexing, 3D graph, CLI &amp; MCP |
+| **Standard** | `₹49 / mo` | `25,000 ops / mo` | Real-time watcher, flow trees, Razorpay UPI, QR, Cards &amp; NetBanking |
+| **Pro** | `₹149 / mo` | `100,000 ops / mo` | Cross-repo workspaces, PR blast-radius checks &amp; multi-device sync |
 
-### Self-Host with Docker
+### Self-Host with Docker Compose &amp; HTTPS (Caddy)
 
 ```bash
-# 1. Copy the safe environment template and add your real keys in .env
+# 1. Copy the safe environment template and add your real keys & domain in .env
 cp .env.example .env
 
-# 2. Build and run the non-root production container
-docker build -t esc-app .
-docker run -d --name esc -p 3100:3100 --env-file .env -v esc_data:/app/.esc esc-app
+# 2. Launch Esc + automatic HTTPS Caddy reverse proxy with persistent storage
+docker compose up -d --build
 ```
 
 > **Note:** Check [OPERATIONS.md](OPERATIONS.md) and [PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md) for HTTPS reverse-proxy, webhook setup, backups, and security checklists before going live.

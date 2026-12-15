@@ -84,12 +84,12 @@ describe('Algorithm 6: Full Golden Scratch Lifecycle Dogfood', () => {
     await cmdBilling(['simulate', 'checkout_completed'], { tier: 'pro' }, scratchDir)
     const upgradedKeys = loadKeys(scratchDir)
     expect(upgradedKeys[0].billing?.tier).toBe('pro')
-    expect(upgradedKeys[0].billing?.creditsRemaining).toBe(25000)
+    expect(upgradedKeys[0].billing?.creditsRemaining).toBe(100000)
 
     // Stage 8: esc billing topup 25 (Adds +25,000 credits)
     await cmdBilling(['topup', '25'], {}, scratchDir)
     const toppedUpKeys = loadKeys(scratchDir)
-    expect(toppedUpKeys[0].billing?.creditsRemaining).toBe(50000)
+    expect(toppedUpKeys[0].billing?.creditsRemaining).toBe(125000)
 
     // Stage 9: esc blast "App"
     await cmdBlast('App')

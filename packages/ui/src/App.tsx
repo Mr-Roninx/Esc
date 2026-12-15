@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { LandingPage, type AppRoute } from './LandingPage'
 import { PaymentPage } from './PaymentPage'
 import { AuthPage } from './AuthPage'
@@ -8,10 +8,12 @@ function parseRouteFromLocation(): {
   route: AppRoute
   plan?: string
   next?: AppRoute
+  resetToken?: string
 } {
   const path = window.location.pathname
   const params = new URLSearchParams(window.location.search)
   const plan = params.get('plan') || undefined
+  const resetToken = params.get('token') || undefined
   const rawNext = params.get('next')
   const next: AppRoute =
     rawNext === '/payment' || rawNext === '/signin' || rawNext === '/signup' || rawNext === '/'
@@ -21,6 +23,8 @@ function parseRouteFromLocation(): {
   if (path === '/payment') return { route: '/payment', plan, next }
   if (path === '/signin') return { route: '/signin', plan, next }
   if (path === '/signup') return { route: '/signup', plan, next }
+  if (path === '/forgot-password') return { route: '/forgot-password', plan, next }
+  if (path === '/reset-password') return { route: '/reset-password', plan, next, resetToken }
   return { route: '/', plan, next }
 }
 
@@ -29,8 +33,10 @@ export default function App() {
   const [route, setRoute] = useState<AppRoute>(initial.route)
   const [pendingPlan, setPendingPlan] = useState<string | undefined>(initial.plan)
   const [pendingNext, setPendingNext] = useState<AppRoute>(initial.next || '/payment')
+  const [pendingResetToken, setPendingResetToken] = useState<string | undefined>(initial.resetToken)
   const [user, setUser] = useState<AccountUser | null>(null)
   const [authRevision, setAuthRevision] = useState(0)
+  const legalDialogRef = useRef<HTMLDialogElement>(null)
 
   const navigate = useCallback(
     (target: AppRoute, options?: { plan?: string; next?: string }) => {
@@ -66,6 +72,7 @@ export default function App() {
       const parsed = parseRouteFromLocation()
       setRoute(parsed.route)
       setPendingPlan(parsed.plan)
+      setPendingResetToken(parsed.resetToken)
       if (parsed.next) setPendingNext(parsed.next)
     }
     const onAuthChanged = () => setAuthRevision((r) => r + 1)
@@ -188,20 +195,41 @@ export default function App() {
         {route === '/payment' && (
           <PaymentPage user={user} initialPlan={pendingPlan} onNavigate={navigate} />
         )}
-        {(route === '/signin' || route === '/signup') && (
+        {(route === '/signin' ||
+          route === '/signup' ||
+          route === '/forgot-password' ||
+          route === '/reset-password') && (
           <AuthPage
-            mode={route === '/signup' ? 'signup' : 'signin'}
+            mode={
+              route === '/signup'
+                ? 'signup'
+                : route === '/forgot-password'
+                  ? 'forgot'
+                  : route === '/reset-password'
+                    ? 'reset'
+                    : 'signin'
+            }
             nextRoute={pendingNext}
             nextPlan={pendingPlan}
+            initialResetToken={pendingResetToken}
             onAuthenticated={(account, nextTarget, plan) => {
               setUser(account)
               navigate(nextTarget, plan ? { plan } : undefined)
             }}
             onSwitchMode={(nextMode) =>
-              navigate(nextMode === 'signup' ? '/signup' : '/signin', {
-                plan: pendingPlan,
-                next: pendingNext,
-              })
+              navigate(
+                nextMode === 'signup'
+                  ? '/signup'
+                  : nextMode === 'forgot'
+                    ? '/forgot-password'
+                    : nextMode === 'reset'
+                      ? '/reset-password'
+                      : '/signin',
+                {
+                  plan: pendingPlan,
+                  next: pendingNext,
+                }
+              )
             }
           />
         )}
@@ -252,9 +280,49 @@ export default function App() {
             >
               Sign up
             </a>
+            <button
+              type="button"
+              className="footer-dialog-trigger"
+              onClick={() => legalDialogRef.current?.showModal()}
+            >
+              Terms &amp; Privacy
+            </button>
           </nav>
         </div>
       </footer>
+
+      <dialog
+        ref={legalDialogRef}
+        className="legal-dialog"
+        aria-labelledby="legal-dialog-title"
+        {...({ closedby: 'any' } as Record<string, string>)}
+      >
+        <form method="dialog" className="legal-dialog-inner">
+          <div className="legal-dialog-head">
+            <h2 id="legal-dialog-title" className="card-title">
+              Commercial Terms, Privacy &amp; Refund Policy
+            </h2>
+            <button type="submit" className="btn-copy-inline" aria-label="Close legal information">
+              Close
+            </button>
+          </div>
+          <p className="card-body">
+            <strong>Privacy &amp; Data:</strong> Esc indexes your source code locally inside{' '}
+            <code>.esc/</code> using SQLite WAL. Hosted accounts store only your name, email,
+            scrypt password hash, and billing tier metadata.
+          </p>
+          <p className="card-body">
+            <strong>Subscriptions &amp; Refunds:</strong> Monthly plans renew per cycle and can be
+            canceled anytime in the Billing portal. Full refunds are honored within 7 days of initial
+            paid charge via support.
+          </p>
+          <p className="card-body">
+            <strong>Support &amp; Licensing:</strong> Esc core CLI and dictionary packages are MIT
+            licensed. Reach commercial support via your workspace administrator or GitHub repository
+            issues.
+          </p>
+        </form>
+      </dialog>
     </div>
   )
 }

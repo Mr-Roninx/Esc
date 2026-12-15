@@ -12,6 +12,7 @@ npm-debug.log*
 .esc/keys.json
 .esc/users.json
 .esc/sessions.json
+.esc/password-resets.json
 .esc/audit.log
 .esc/audit.log.*
 .esc/billing-audit.jsonl

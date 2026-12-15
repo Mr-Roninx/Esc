@@ -24,16 +24,14 @@ describe('Esc API Key Payment & Subscription Feature', () => {
   })
 
   it('defines valid billing plans with tiered pricing and quotas', () => {
-    expect(BILLING_PLANS.free.priceUsd).toBe(0)
+    expect(BILLING_PLANS.free.priceInr).toBe(0)
     expect(BILLING_PLANS.free.monthlyQuota).toBe(1000)
 
-    expect(BILLING_PLANS.pro.priceUsd).toBe(29)
-    expect(BILLING_PLANS.pro.monthlyQuota).toBe(25000)
+    expect(BILLING_PLANS.standard.priceInr).toBe(49)
+    expect(BILLING_PLANS.standard.monthlyQuota).toBe(25000)
 
-    expect(BILLING_PLANS.team.priceUsd).toBe(99)
-    expect(BILLING_PLANS.team.monthlyQuota).toBe(100000)
-
-    expect(BILLING_PLANS.enterprise.monthlyQuota).toBeGreaterThanOrEqual(1000000)
+    expect(BILLING_PLANS.pro.priceInr).toBe(149)
+    expect(BILLING_PLANS.pro.monthlyQuota).toBe(100000)
   })
 
   it('initializes default billing profile on new generated keys', () => {
@@ -99,12 +97,12 @@ describe('Esc API Key Payment & Subscription Feature', () => {
 
     const upgraded = upgradeKeyTier(
       metadata.id,
-      'pro',
+      'standard',
       { customerId: 'cus_test_123', subscriptionId: 'sub_test_456' },
       tmpDir
     )
     expect(upgraded).not.toBeNull()
-    expect(upgraded?.billing?.tier).toBe('pro')
+    expect(upgraded?.billing?.tier).toBe('standard')
     expect(upgraded?.billing?.status).toBe('active')
     expect(upgraded?.billing?.creditsRemaining).toBe(25000)
     expect(upgraded?.billing?.creditsMonthlyQuota).toBe(25000)
@@ -124,16 +122,16 @@ describe('Esc API Key Payment & Subscription Feature', () => {
     const provider = new SimulatedBillingProvider(tmpDir)
 
     // Create checkout session
-    const session = await provider.createCheckoutSession(metadata.id, 'team')
+    const session = await provider.createCheckoutSession(metadata.id, 'pro')
     expect(session.sessionId.startsWith('cs_sim_')).toBe(true)
     expect(session.checkoutUrl).toContain(session.sessionId)
-    expect(session.tier).toBe('team')
+    expect(session.tier).toBe('pro')
 
     // Fire checkout.session.completed webhook
     const webhookRes = await provider.handleWebhook({
       type: 'checkout.session.completed',
       keyId: metadata.id,
-      tier: 'team',
+      tier: 'pro',
       data: {
         object: {
           client_reference_id: metadata.id,
@@ -145,7 +143,7 @@ describe('Esc API Key Payment & Subscription Feature', () => {
 
     expect(webhookRes.handled).toBe(true)
     const upgradedKey = loadKeys(tmpDir).find((k) => k.id === metadata.id)!
-    expect(upgradedKey.billing?.tier).toBe('team')
+    expect(upgradedKey.billing?.tier).toBe('pro')
     expect(upgradedKey.billing?.creditsRemaining).toBe(100000)
 
     // Top up via provider
@@ -225,7 +223,7 @@ describe('Esc API Key Payment & Subscription Feature', () => {
       const plansRes = await fetch(`${baseUrl}/api/billing/plans`)
       expect(plansRes.status).toBe(200)
       const plansData = await plansRes.json()
-      expect(plansData.plans.length).toBeGreaterThanOrEqual(4)
+      expect(plansData.plans).toHaveLength(3)
 
       // 2. GET /api/billing/status
       const statusRes = await fetch(`${baseUrl}/api/billing/status`, {
@@ -244,11 +242,11 @@ describe('Esc API Key Payment & Subscription Feature', () => {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${key}`,
         },
-        body: JSON.stringify({ tier: 'team' }),
+        body: JSON.stringify({ tier: 'standard' }),
       })
       expect(checkoutRes.status).toBe(200)
       const checkoutData = await checkoutRes.json()
-      expect(checkoutData.tier).toBe('team')
+      expect(checkoutData.tier).toBe('standard')
       expect(checkoutData.sessionId).toBeDefined()
 
       // 4. POST /api/billing/topup

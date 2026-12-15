@@ -1,6 +1,9 @@
+import * as http from 'http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEscServer, type ServeHandle } from '../packages/cli/src/commands/serve';
-import { clearAuthLockoutsForTest } from '../packages/cli/src/auth/users';
+import { clearAuthLockoutsForTest, issuePasswordResetForCli } from '../packages/cli/src/auth/users';
+import { getBillingProvider } from '../packages/cli/src/billing/provider';
+import { upgradeKeyTier } from '../packages/cli/src/billing/quota';
 import { generateKey } from '../packages/cli/src/commands/key';
 import { cleanup, makeTempProject } from './helpers';
 
@@ -165,7 +168,7 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ tier: 'launch' }),
+      body: JSON.stringify({ tier: 'standard' }),
     });
     expect(checkoutRes.status).toBe(200);
 
@@ -176,7 +179,7 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ tier: 'launch', keyId: otherKey.metadata.id }),
+      body: JSON.stringify({ tier: 'standard', keyId: otherKey.metadata.id }),
     });
     expect(idorRes.status).toBe(403);
 
@@ -232,10 +235,193 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
-        tier: 'launch',
+        tier: 'standard',
         successUrl: 'https://esc.example.com/payment?checkout=success',
       }),
     });
     expect(checkoutRes.status).toBe(503);
+  });
+
+  it('issues scoped operator CLI keys preserving paid tier and routes checkout via Razorpay only', async () => {
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_123';
+    process.env.RAZORPAY_KEY_SECRET = 'rzp_secret_123';
+
+    const { root: tmpRoot, baseUrl } = await start();
+    expect(getBillingProvider(tmpRoot).name).toBe('razorpay');
+
+    const plansRes = await fetch(`${baseUrl}/api/billing/plans`);
+    const plansJson = await plansRes.json();
+    expect(plansJson.availableProviders).toEqual({ razorpay: true });
+    expect(plansJson.plans).toHaveLength(3);
+
+    // Anonymous call fails with 401
+    expect((await fetch(`${baseUrl}/api/auth/cli-token`, { method: 'POST' })).status).toBe(401);
+
+    const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'CLI Buyer',
+        email: 'clibuyer@example.com',
+        password: 'cli-password-123',
+      }),
+    });
+    const { token, user } = await signupRes.json();
+
+    // Upgrade billing tier and issue personal CLI token
+    upgradeKeyTier(user.billingKeyId, 'standard', {}, tmpRoot);
+    const cliRes = await fetch(`${baseUrl}/api/auth/cli-token`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(cliRes.status).toBe(200);
+    const cliJson = await cliRes.json();
+    expect(cliJson.token).toMatch(/^esc_live_/);
+    expect(cliJson.role).toBe('operator');
+    expect(cliJson.cliCommand).toBe(`esc api set ${cliJson.token}`);
+
+    // Tier, credits, and scoped billing ledger activity preserved after token issuance
+    const statusRes = await fetch(`${baseUrl}/api/billing/status`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const statusJson = await statusRes.json();
+    expect(statusJson.billing.tier).toBe('standard');
+    expect(statusJson.billing.creditsRemaining).toBe(25000);
+    expect(Array.isArray(statusJson.recentActivity)).toBe(true);
+    expect(statusJson.recentActivity[0]?.op).toBe('upgrade_to_standard');
+
+    // Issued CLI key can query workspace projects but cannot access admin /api/keys
+    expect(
+      (await fetch(`${baseUrl}/api/projects`, {
+        headers: { Authorization: `Bearer ${cliJson.token}` },
+      })).status,
+    ).toBe(200);
+    expect(
+      (await fetch(`${baseUrl}/api/keys`, {
+        headers: { Authorization: `Bearer ${cliJson.token}` },
+      })).status,
+    ).toBe(403);
+  });
+
+  it('supports single-use password reset webhook delivery, CLI reset tokens, session revocation, and password changes', async () => {
+    const receivedPayloads: Array<{ email: string; resetUrl: string }> = [];
+    const webhookServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        receivedPayloads.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise<void>((resolve) => webhookServer.listen(0, '127.0.0.1', () => resolve()));
+    const webhookPort = (webhookServer.address() as any).port;
+    process.env.ESC_AUTH_RESET_WEBHOOK_URL = `http://127.0.0.1:${webhookPort}/reset-hook`;
+
+    try {
+      const { root: tmpRoot, baseUrl } = await start();
+
+      // Sign up and hold initial session
+      const signupRes = await fetch(`${baseUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Grace Hopper',
+          email: 'grace@example.com',
+          password: 'initial-password-1',
+        }),
+      });
+      expect(signupRes.status).toBe(201);
+      const { token: initialSession } = await signupRes.json();
+
+      // Unknown email returns same generic 200 without webhook call (anti-enumeration)
+      const missingRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'nobody@example.com' }),
+      });
+      expect(missingRes.status).toBe(200);
+      expect(receivedPayloads).toHaveLength(0);
+
+      // Known user sends reset URL via configured webhook, raw token never returned over HTTP
+      const forgotRes = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'grace@example.com' }),
+      });
+      expect(forgotRes.status).toBe(200);
+      const forgotBodyText = await forgotRes.text();
+      expect(forgotBodyText).not.toContain('esc_rst_');
+      expect(receivedPayloads).toHaveLength(1);
+
+      const deliveredUrl = new URL(receivedPayloads[0].resetUrl);
+      const resetToken = deliveredUrl.searchParams.get('token')!;
+      expect(resetToken).toMatch(/^esc_rst_/);
+
+      // Reset password using delivered token
+      const resetRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: resetToken, newPassword: 'rotated-password-2' }),
+      });
+      expect(resetRes.status).toBe(200);
+
+      // Replay of same token fails
+      const replayRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: resetToken, newPassword: 'third-password-3' }),
+      });
+      expect(replayRes.status).toBe(400);
+
+      // Prior session was revoked immediately upon password reset
+      expect(
+        (await fetch(`${baseUrl}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${initialSession}` },
+        })).status,
+      ).toBe(401);
+
+      // Sign in with new password succeeds
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'grace@example.com', password: 'rotated-password-2' }),
+      });
+      expect(loginRes.status).toBe(200);
+      const { token: freshSession } = await loginRes.json();
+
+      // Authenticated change-password validates current password & works
+      const badChange = await fetch(`${baseUrl}/api/auth/change-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${freshSession}`,
+        },
+        body: JSON.stringify({ currentPassword: 'wrong-password', newPassword: 'final-password-3' }),
+      });
+      expect(badChange.status).toBe(401);
+
+      const goodChange = await fetch(`${baseUrl}/api/auth/change-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${freshSession}`,
+        },
+        body: JSON.stringify({ currentPassword: 'rotated-password-2', newPassword: 'final-password-3' }),
+      });
+      expect(goodChange.status).toBe(200);
+
+      // CLI helper mints valid reset link and resets password cleanly
+      const cliIssued = issuePasswordResetForCli('grace@example.com', baseUrl, tmpRoot);
+      expect(cliIssued.token).toMatch(/^esc_rst_/);
+      const cliComplete = await fetch(`${baseUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: cliIssued.token, newPassword: 'cli-reset-password-4' }),
+      });
+      expect(cliComplete.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => webhookServer.close(() => resolve()));
+    }
   });
 });

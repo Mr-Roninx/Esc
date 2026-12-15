@@ -79,22 +79,64 @@ async function runPlaywrightSuite() {
     record('Signed In Account Chip Displayed', Boolean(await page.textContent('.account-chip')))
     record('Single H1 on Payment', (await page.$$eval('h1', (els) => els.length)) === 1)
 
-    // Toggle USD <-> INR and initiate Launch checkout
-    await page.click('button:has-text("USD ($)")')
-    const usdSummary = await page.textContent('.summary-total')
-    record('Currency Toggle Updates Order Total', Boolean(usdSummary && usdSummary.includes('$')))
-    await page.click('button:has-text("INR (₹)")')
+    // Verify 3 subscription plans (Free, Standard ₹49, Pro ₹149) and currency toggle
+    const planCards = await page.locator('.plan-option-card').allTextContents()
+    record(
+      'Three Plans Displayed (Free, Standard, Pro)',
+      planCards.length === 3 &&
+        planCards.some((t) => t.includes('Free') && t.includes('₹0')) &&
+        planCards.some((t) => t.includes('Standard') && t.includes('₹49')) &&
+        planCards.some((t) => t.includes('Pro') && t.includes('₹149')),
+      `plans=${planCards.length}`
+    )
 
-    await page.click('button[type="submit"]')
+    // Select Pro and verify INR summary updates cleanly, then restore Standard for Razorpay checkout
+    await page.locator('.plan-option-card:has(input[value="pro"])').click()
+    const proSummary = await page.textContent('.summary-total')
+    await page.locator('.plan-option-card:has(input[value="standard"])').click()
+    const stdSummary = await page.textContent('.summary-total')
+    const hasQuotaMeter = (await page.locator('.quota-meter-track').count()) === 1
+    record(
+      'Razorpay Dashboard Plans & Quota Meter',
+      Boolean(
+        hasQuotaMeter &&
+          proSummary &&
+          proSummary.includes('149') &&
+          stdSummary &&
+          stdSummary.includes('49')
+      )
+    )
+
+    await page.click('form.payment-layout button[type="submit"]')
     await page.waitForSelector('.checkout-result-box')
     const sessionText = await page.textContent('.checkout-result-box')
     record('Checkout Session Prepared on Payment Page', Boolean(sessionText && sessionText.includes('Session ID:')))
+
+    await page.click('button:has-text("Generate CLI / MCP key")')
+    await page.waitForSelector('.cli-token-reveal')
+    const cliRevealText = await page.textContent('.cli-token-reveal')
+    record('CLI License Token Issued on Payment Page', Boolean(cliRevealText && cliRevealText.includes('esc api set esc_live_')))
     await page.screenshot({ path: path.join(shotsDir, 'commercial-payment.png') })
 
-    // 3. Sign Out and Sign In
+    // Legal dialog check
+    await page.click('.footer-dialog-trigger')
+    await page.waitForSelector('dialog.legal-dialog[open]')
+    record('Terms & Privacy Modal Opens Cleanly', true)
+    await page.click('dialog.legal-dialog button[type="submit"]')
+    await page.waitForTimeout(100)
+    record('Terms & Privacy Modal Closes Cleanly', (await page.$('dialog.legal-dialog[open]')) === null)
+
+    // 3. Sign Out, Forgot Password Check & Sign In
     await page.click('button:has-text("Sign out")')
     await page.waitForSelector('#nav-signin')
     await page.click('#nav-signin')
+    await page.click('button:has-text("Forgot password?")')
+    await page.waitForSelector('#auth-email')
+    await page.fill('#auth-email', 'builder@example.com')
+    await page.click('button[type="submit"]')
+    await page.waitForSelector('.feedback-alert.is-info')
+    record('Forgot Password Screen Submits Cleanly', true)
+    await page.click('button:has-text("Back to sign in")')
     await page.waitForSelector('#auth-email')
     await page.fill('#auth-email', 'builder@example.com')
     await page.fill('#auth-password', 'password-secure-123')

@@ -97,7 +97,7 @@ export class RazorpayBillingProvider implements BillingProvider {
 
   async createCheckoutSession(
     keyId: string,
-    tier: SubscriptionTier = 'launch',
+    tier: SubscriptionTier = 'standard',
     urls?: { successUrl?: string; cancelUrl?: string }
   ): Promise<CheckoutSessionResult> {
     const plan = BILLING_PLANS[tier]
@@ -121,10 +121,16 @@ export class RazorpayBillingProvider implements BillingProvider {
 
     try {
       if (this.keyId && this.keySecret) {
-        const order = await this.makeRazorpayRequest('/v1/orders', 'POST', orderPayload)
+        const paymentLink = await this.makeRazorpayRequest('/v1/payment_links', 'POST', {
+          amount: amountPaise,
+          currency,
+          description: `Esc ${plan.name} (${plan.monthlyQuota.toLocaleString()} ops/mo)`,
+          notes: orderPayload.notes,
+          ...(urls?.successUrl ? { callback_url: urls.successUrl, callback_method: 'get' } : {}),
+        })
         return {
-          sessionId: order.id,
-          checkoutUrl: urls?.successUrl || order.short_url || `https://rzp.io/i/${order.id}`,
+          sessionId: paymentLink.id,
+          checkoutUrl: paymentLink.short_url || urls?.successUrl || `https://rzp.io/i/${paymentLink.id}`,
           expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
           tier,
           provider: 'razorpay',
@@ -214,7 +220,7 @@ export class RazorpayBillingProvider implements BillingProvider {
       paymentEntity?.notes?.tier ||
       orderEntity?.notes?.tier ||
       payload?.tier ||
-      'launch'
+      'standard'
     if (typeof rawTier !== 'string' || !(rawTier in BILLING_PLANS) || rawTier === 'free') {
       return { event: eventType, handled: false, details: `Invalid tier in Razorpay webhook: ${String(rawTier)}` }
     }

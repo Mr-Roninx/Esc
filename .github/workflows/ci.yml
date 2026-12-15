@@ -29,6 +29,19 @@ jobs:
       - run: npm run bench -- --strict
       - run: npm test
       - run: npm pack --dry-run --workspace=@esc/dictionary --workspace=esc-cli
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install chromium
+      - run: npm run test:e2e
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 10

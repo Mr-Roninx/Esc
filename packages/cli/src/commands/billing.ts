@@ -3,7 +3,7 @@
  * Usage:
  *   esc billing plans
  *   esc billing status
- *   esc billing subscribe <pro|team|enterprise>
+ *   esc billing subscribe <standard|pro>
  *   esc billing portal
  *   esc billing topup <amountUsd>
  *   esc billing simulate <event>
@@ -75,11 +75,9 @@ export async function cmdBilling(
         const badgeStr = p.badge ? ` ${c.yellow(`[${p.badge}]`)}` : ''
         const tierName = `${c.bold(p.name)}${badgeStr}`
         const price =
-          p.priceUsd === 0
+          p.priceInr === 0
             ? c.green('FREE')
-            : p.priceInr
-              ? c.green(`₹${p.priceInr}/mo`)
-              : c.cyan(`$${p.priceUsd}/mo`)
+            : c.green(`₹${p.priceInr}/mo`)
         const quota = `${p.monthlyQuota.toLocaleString()} ops`
         const feats = p.features.slice(0, 2).join('; ')
         return [tierName, price, quota, feats]
@@ -112,7 +110,7 @@ export async function cmdBilling(
       console.log(`  Key ID:         ${c.cyan(active.metadata.id)} (${active.metadata.name})`)
       console.log(`  Tier:           ${c.bold(c.brightCyan(plan.name.toUpperCase()))}`)
       console.log(`  Status:         ${c.bold(statusColor(billing.status.toUpperCase()))}`)
-      console.log(`  Provider:       ${billing.paymentProvider === 'razorpay' ? c.blue('Razorpay Live') : billing.paymentProvider === 'stripe' ? c.blue('Stripe Live') : c.magenta('Local Simulated')}`)
+      console.log(`  Provider:       ${billing.paymentProvider === 'razorpay' ? c.blue('Razorpay Live') : c.magenta('Local Simulated')}`)
       console.log(`  Renewal Date:   ${billing.currentPeriodEnd ? c.white(new Date(billing.currentPeriodEnd).toLocaleDateString()) : 'N/A'}`)
       console.log(
         `  Usage / Quota:  ${renderProgressBar(billing.creditsRemaining, billing.creditsMonthlyQuota)}`
@@ -125,7 +123,7 @@ export async function cmdBilling(
         console.log(`\n  ${c.yellow(`⚠️  Payment action needed: Run 'esc billing portal' to resolve payment.`)}`)
       }
       console.log(`\nCommands:`)
-      console.log(`  • Upgrade Plan: ${c.cyan('esc billing subscribe <pro|team|enterprise>')}`)
+      console.log(`  • Upgrade Plan: ${c.cyan('esc billing subscribe <standard|pro>')}`)
       console.log(`  • Top Up Usage: ${c.cyan('esc billing topup <amountUsd>')}`)
       console.log(`  • Manage Cards: ${c.cyan('esc billing portal')}\n`)
       break
@@ -134,10 +132,10 @@ export async function cmdBilling(
     case 'subscribe':
     case 'upgrade': {
       const tierInput = (args[1] || options.tier || '').toLowerCase() as SubscriptionTier
-      if (!tierInput || !BILLING_PLANS[tierInput]) {
-        console.error(`${badge('fail')} Error: Valid tier required.`)
-        console.log(`\nAvailable Tiers: ${c.cyan('launch')} (Rs. 49), ${c.cyan('pro')}, ${c.cyan('team')}, ${c.cyan('enterprise')}`)
-        console.log(`Example: ${c.cyan('esc billing subscribe launch')}\n`)
+      if (!tierInput || !BILLING_PLANS[tierInput] || tierInput === 'free') {
+        console.error(`${badge('fail')} Error: Valid paid tier required.`)
+        console.log(`\nAvailable Tiers: ${c.cyan('standard')} (₹49/mo), ${c.cyan('pro')} (₹149/mo)`)
+        console.log(`Example: ${c.cyan('esc billing subscribe standard')}\n`)
         process.exit(1)
       }
 
@@ -150,16 +148,15 @@ export async function cmdBilling(
       const provider = getBillingProvider(projectRoot)
       const session = await provider.createCheckoutSession(active.metadata.id, tierInput)
 
-      const priceStr = BILLING_PLANS[tierInput].priceInr
-        ? `₹${BILLING_PLANS[tierInput].priceInr} / month (Rs. 49)`
-        : `$${BILLING_PLANS[tierInput].priceUsd} / month`
+      const plan = BILLING_PLANS[tierInput]
+      const priceStr = `₹${plan.priceInr} / month`
 
       console.log(`\n${badge('pass')} ${c.bold('Checkout Session Initialized')}`)
       console.log(`  Tier:           ${c.brightCyan(BILLING_PLANS[tierInput].name)}`)
       console.log(`  Price:          ${c.green(priceStr)}`)
       console.log(`  Target Key ID:  ${c.cyan(active.metadata.id)}`)
       console.log(`  Session ID:     ${c.dim(session.sessionId)}`)
-      console.log(`  Provider:       ${session.provider === 'razorpay' ? c.blue('Razorpay Checkout') : session.provider === 'stripe' ? c.blue('Stripe Checkout') : c.magenta('Local Simulated Checkout')}`)
+      console.log(`  Provider:       ${session.provider === 'razorpay' ? c.blue('Razorpay Checkout') : c.magenta('Local Simulated Checkout')}`)
       console.log(`\n${c.bold('Complete your subscription at:')}`)
       console.log(`  ${c.underline(c.brightCyan(session.checkoutUrl))}`)
 
@@ -326,7 +323,7 @@ export async function cmdBilling(
       console.log(`  plans                 List subscription plans and pricing`)
       console.log(`  status                View active key subscription & quota`)
       console.log(`  usage                 Inspect recent operational quota consumption audit`)
-      console.log(`  subscribe <tier>      Upgrade to Pro, Team, or Enterprise`)
+      console.log(`  subscribe <tier>      Upgrade to Standard (₹49) or Pro (₹149)`)
       console.log(`  portal                Open customer billing management portal`)
       console.log(`  topup <amountUsd>     Purchase additional operational credits`)
       console.log(`  simulate <event>      Simulate payment events in local sandbox\n`)

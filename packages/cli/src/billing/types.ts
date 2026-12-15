@@ -2,19 +2,17 @@
  * Esc Billing & Subscription Types
  */
 
-export type SubscriptionTier = 'free' | 'launch' | 'pro' | 'team' | 'enterprise'
+export type SubscriptionTier = 'free' | 'standard' | 'pro'
 export type PaymentStatus = 'active' | 'trialing' | 'past_due' | 'canceled' | 'unpaid'
 
 export interface BillingPlan {
   tier: SubscriptionTier
   name: string
-  priceUsd: number
-  priceInr?: number
-  currency?: 'USD' | 'INR'
+  priceInr: number
+  currency: 'INR'
   interval: 'month' | 'year'
   monthlyQuota: number
   features: string[]
-  stripePriceId?: string
   razorpayPlanId?: string
   badge?: string
 }
@@ -28,7 +26,7 @@ export interface BillingInfo {
   creditsMonthlyQuota: number
   currentPeriodEnd: string | null
   cancelAtPeriodEnd: boolean
-  paymentProvider: 'stripe' | 'razorpay' | 'simulated'
+  paymentProvider: 'razorpay' | 'simulated'
   lastPaymentDate?: string
   invoiceUrl?: string
 }
@@ -38,100 +36,61 @@ export interface CheckoutSessionResult {
   checkoutUrl: string
   expiresAt: string
   tier: SubscriptionTier
-  provider: 'stripe' | 'razorpay' | 'simulated'
+  provider: 'razorpay' | 'simulated'
   amountPaise?: number
   currency?: string
 }
 
 export interface PortalSessionResult {
   portalUrl: string
-  provider: 'stripe' | 'razorpay' | 'simulated'
+  provider: 'razorpay' | 'simulated'
 }
 
 export const BILLING_PLANS: Record<SubscriptionTier, BillingPlan> = {
   free: {
     tier: 'free',
-    name: 'Free Community',
-    priceUsd: 0,
+    name: 'Free',
     priceInr: 0,
-    currency: 'USD',
+    currency: 'INR',
     interval: 'month',
     monthlyQuota: 1000,
     features: [
-      'Single-repository local indexing',
-      'Basic 3D spatial graph (Z=0, Z=1, Z=2)',
-      'Deterministic AST parsing & symbols',
-      'Community CLI commands & MCP gateway',
+      'Unmetered local CLI scans & stdio MCP',
+      'Single-repository local 3D spatial graph',
+      'Deterministic AST symbols & trace',
+      '1,000 API / daemon ops per month',
     ],
   },
-  launch: {
-    tier: 'launch',
-    name: 'Launch Special',
+  standard: {
+    tier: 'standard',
+    name: 'Standard',
     priceInr: 49,
-    priceUsd: 0.6,
     currency: 'INR',
     interval: 'month',
     monthlyQuota: 25000,
-    badge: 'LAUNCH OFFER - RS. 49',
-    razorpayPlanId: 'plan_esc_launch_49',
+    badge: 'POPULAR',
+    razorpayPlanId: 'plan_esc_standard_49',
     features: [
-      'Initial launch introductory price: Rs. 49 only',
-      'Real-time incremental AST watcher (<50ms hot-sync)',
-      'Cross-plane 3D semantic blast radius engine',
-      'Full control-flow decision flowchart extraction',
+      'Single workspace real-time watcher (<50ms)',
       '25,000 monthly operational compute credits',
+      'Full control-flow logic tree extraction',
       'Instant Razorpay UPI, QR, Cards & NetBanking checkout',
     ],
   },
   pro: {
     tier: 'pro',
-    name: 'Pro Developer',
-    priceUsd: 29,
-    priceInr: 2499,
-    interval: 'month',
-    monthlyQuota: 25000,
-    badge: 'POPULAR',
-    stripePriceId: 'price_esc_pro_monthly',
-    features: [
-      'Real-time incremental watcher (<50ms)',
-      'Cross-plane semantic blast radius analysis',
-      'Control-flow decision logic flowcharts',
-      'Unlimited projects and local AST queries',
-      'Email & priority issue support',
-    ],
-  },
-  team: {
-    tier: 'team',
-    name: 'Team Collaboration',
-    priceUsd: 99,
-    priceInr: 7999,
+    name: 'Pro',
+    priceInr: 149,
+    currency: 'INR',
     interval: 'month',
     monthlyQuota: 100000,
-    badge: 'BEST VALUE',
-    stripePriceId: 'price_esc_team_monthly',
+    badge: 'PRO',
+    razorpayPlanId: 'plan_esc_pro_149',
     features: [
-      'Everything in Pro Developer',
-      'Multi-Agent coordination with TTL claims',
-      'Conflict-free file locking & claim DAG',
-      'Live Web UI dashboard multi-user sync',
-      'Up to 5 collaborative seats included',
-      'Priority MCP daemon bridge & webhooks',
-    ],
-  },
-  enterprise: {
-    tier: 'enterprise',
-    name: 'Enterprise Scale',
-    priceUsd: 499,
-    priceInr: 39999,
-    interval: 'month',
-    monthlyQuota: 1000000,
-    stripePriceId: 'price_esc_enterprise_monthly',
-    features: [
-      'Everything in Team Collaboration',
-      'Unlimited operational quota & seats',
-      'Dedicated sync daemon & custom LLM models',
-      'SOC2 / Audit compliance ledger export',
-      '99.9% uptime SLA & dedicated solution engineer',
+      'Everything in Standard',
+      'Unlimited local & cross-repo workspaces',
+      '100,000 monthly operational compute credits',
+      'Automated GitHub PR blast-radius checks & multi-device sync',
     ],
   },
 }
@@ -153,7 +112,7 @@ export function getDefaultBillingInfo(tier: SubscriptionTier = 'free'): BillingI
 }
 
 export interface BillingProvider {
-  name: 'stripe' | 'razorpay' | 'simulated'
+  name: 'razorpay' | 'simulated'
   createCheckoutSession(
     keyId: string,
     tier: SubscriptionTier,

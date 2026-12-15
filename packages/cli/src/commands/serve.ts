@@ -22,12 +22,17 @@ import { createIdentityVerifier } from '../identity';
 import { workspacePath } from '../workspace-boundary';
 import { handleHttpRequest } from '../mcp';
 import { BILLING_PLANS, SubscriptionTier } from '../billing/types';
-import { getBillingProvider } from '../billing/provider';
-import { getOrInitBilling, checkQuota, consumeQuota } from '../billing/quota';
+import { getBillingProvider, getConfiguredGateways } from '../billing/provider';
+import { getOrInitBilling, checkQuota, consumeQuota, readBillingAudit } from '../billing/quota';
 import {
   AuthError,
   authenticateUserSession,
+  changeUserPassword,
+  getResetDeliveryMode,
+  issueAccountCliToken,
   loginUser,
+  requestPasswordReset,
+  resetPasswordWithToken,
   revokeUserSession,
   signupUser,
 } from '../auth/users';
@@ -368,10 +373,17 @@ export function requiresAuth(
     pathname === '/api/billing/webhook' ||
     pathname === '/api/auth/signup' ||
     pathname === '/api/auth/login' ||
-    pathname === '/api/auth/logout'
+    pathname === '/api/auth/logout' ||
+    pathname === '/api/auth/forgot-password' ||
+    pathname === '/api/auth/reset-password'
   )
     return false;
-  if (pathname === '/api/auth/me') return true;
+  if (
+    pathname === '/api/auth/me' ||
+    pathname === '/api/auth/cli-token' ||
+    pathname === '/api/auth/change-password'
+  )
+    return true;
   if (context.requireApiKey) return true;
   if (context.token) return true;
   if (!context.localBinding) return true;
@@ -667,6 +679,8 @@ export async function createEscServer(
     const keys = loadKeys(projectRoot);
     const accountAllowedPaths = new Set([
       '/api/auth/me',
+      '/api/auth/cli-token',
+      '/api/auth/change-password',
       '/api/billing/status',
       '/api/billing/checkout',
       '/api/billing/portal',
@@ -1066,12 +1080,102 @@ export async function createEscServer(
         return;
       }
 
+      if (pathname === '/api/auth/cli-token' && method === 'POST') {
+        if (!accountSession) {
+          sendJson(res, 403, {
+            error: 'Forbidden',
+            message: 'Account session required to issue a personal CLI/MCP token.',
+          });
+          return;
+        }
+        const issued = issueAccountCliToken(accountSession, projectRoot);
+        sendJson(res, 200, issued);
+        return;
+      }
+
+      if (pathname === '/api/auth/forgot-password' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const safeHostOrigin =
+          publicOrigin ||
+          (isLocalOrigin(`http://${hostHeader || `127.0.0.1:${port}`}`)
+            ? `http://${hostHeader || `127.0.0.1:${port}`}`
+            : `http://127.0.0.1:${port}`);
+        try {
+          const result = await requestPasswordReset(
+            { email: body.email, ip, originBase: safeHostOrigin },
+            projectRoot,
+          );
+          sendJson(res, 200, result);
+        } catch (err) {
+          if (err instanceof AuthError) {
+            if (err.retryAfterSeconds) {
+              res.setHeader('Retry-After', String(err.retryAfterSeconds));
+            }
+            throw new HttpError(err.statusCode, err.message);
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (pathname === '/api/auth/reset-password' && method === 'POST') {
+        const body = await readJsonBody(req);
+        try {
+          const result = resetPasswordWithToken(
+            { token: body.token, newPassword: body.newPassword },
+            projectRoot,
+          );
+          sendJson(res, 200, {
+            ok: result.ok,
+            message: 'Password updated. Sign in with your new password.',
+          });
+        } catch (err) {
+          if (err instanceof AuthError) {
+            throw new HttpError(err.statusCode, err.message);
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (pathname === '/api/auth/change-password' && method === 'POST') {
+        if (!accountSession) {
+          sendJson(res, 403, {
+            error: 'Forbidden',
+            message: 'Account session required to change account password.',
+          });
+          return;
+        }
+        const body = await readJsonBody(req);
+        try {
+          const result = changeUserPassword(
+            accountSession.user.id,
+            {
+              currentPassword: body.currentPassword,
+              newPassword: body.newPassword,
+              keepSessionId: accountSession.sessionId,
+            },
+            projectRoot,
+          );
+          sendJson(res, 200, { ok: result.ok, message: 'Password updated.' });
+        } catch (err) {
+          if (err instanceof AuthError) {
+            throw new HttpError(err.statusCode, err.message);
+          }
+          throw err;
+        }
+        return;
+      }
+
       if (pathname === '/api/billing/plans' && method === 'GET') {
         const provider = getBillingProvider(projectRoot);
+        const availableProviders = getConfiguredGateways();
         sendJson(res, 200, {
           plans: Object.values(BILLING_PLANS),
           billingProvider: provider.name,
-          liveBillingReady: provider.name !== 'simulated',
+          liveBillingReady: provider.name === 'razorpay',
+          availableProviders,
+          resetEmailReady: getResetDeliveryMode() !== 'none',
         });
         return;
       }
@@ -1097,19 +1201,24 @@ export async function createEscServer(
 
         const billing = getOrInitBilling(targetKeyMeta, projectRoot);
         const quota = checkQuota(targetKeyMeta, projectRoot);
+        const recentActivity = readBillingAudit(100, projectRoot)
+          .filter((entry) => entry.keyId === targetKeyMeta!.id)
+          .slice(-8)
+          .reverse();
         sendJson(res, 200, {
           keyId: targetKeyMeta.id,
           keyName: targetKeyMeta.name,
           prefix: targetKeyMeta.prefix,
           billing,
           quota,
+          recentActivity,
         });
         return;
       }
 
       if (pathname === '/api/billing/checkout' && method === 'POST') {
         const body = await readJsonBody(req);
-        const rawTier = body.tier || 'pro';
+        const rawTier = body.tier || 'standard';
         if (typeof rawTier !== 'string' || !(rawTier in BILLING_PLANS) || rawTier === 'free') {
           throw new HttpError(400, `Invalid subscription tier: ${String(rawTier)}`);
         }
@@ -1145,7 +1254,7 @@ export async function createEscServer(
         if (process.env.ESC_REQUIRE_LIVE_BILLING === 'true' && provider.name === 'simulated') {
           throw new HttpError(
             503,
-            'Live payment gateway is not configured. Configure Razorpay or Stripe credentials before accepting commercial payments.',
+            'Live Razorpay gateway is not configured. Configure RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET before accepting commercial payments.',
           );
         }
         const session = await provider.createCheckoutSession(targetKeyId, tier, {
@@ -1244,12 +1353,7 @@ export async function createEscServer(
           );
         }
         const rawBody = await readRawBody(req);
-        const signature =
-          req.headers[
-            provider.name === 'razorpay'
-              ? 'x-razorpay-signature'
-              : 'stripe-signature'
-          ];
+        const signature = req.headers['x-razorpay-signature'];
         // Verify signature before parsing untrusted JSON when possible
         const result = await provider.handleWebhook(
           undefined,

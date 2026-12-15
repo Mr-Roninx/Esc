@@ -38,24 +38,27 @@ Create a `.env` file or export the following environment variables in production
 
 ```bash
 # -------------------------------------------------------------
-# Esc Daemon & Server Settings
+# Esc Daemon, Domain & Hosting Settings
 # -------------------------------------------------------------
 PORT=3100
 HOST=127.0.0.1
+ESC_DOMAIN=app.example.com
+ESC_PUBLIC_ORIGIN=https://app.example.com
 ESC_PROJECT_ID=prod-main-cluster
+ESC_REQUIRE_LIVE_BILLING=true
 
 # -------------------------------------------------------------
-# Razorpay Production Payment Gateway (Launch Special Rs. 49)
+# Razorpay Production Payment Gateway (INR Only: Standard ₹49, Pro ₹149)
 # -------------------------------------------------------------
 RAZORPAY_KEY_ID=rzp_live_xxxxxxxxxxxxxx
 RAZORPAY_KEY_SECRET=yyyyyyyyyyyyyyyyyyyyyyyy
 RAZORPAY_WEBHOOK_SECRET=whsec_zzzzzzzzzzzzzzzzzzzzzzzz
 
 # -------------------------------------------------------------
-# Stripe Fallback / Global Gateway (Optional)
+# Optional Password Reset Mailer (or use CLI: esc auth reset-password)
 # -------------------------------------------------------------
-STRIPE_SECRET_KEY=sk_live_...
-STRIPE_WEBHOOK_SECRET=whsec_...
+RESEND_API_KEY=re_xxxxxxxxxxxxxx
+RESEND_FROM=Esc <noreply@app.example.com>
 
 # -------------------------------------------------------------
 # Strict API Key Security
@@ -63,27 +66,40 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 ESC_API_KEY=esc_live_...
 ```
 
+### Production Hosting (`docker-compose.yml` + `Caddyfile`)
+```bash
+cp .env.example .env
+# Populate ESC_DOMAIN, ESC_PUBLIC_ORIGIN, ESC_API_KEY, and RAZORPAY_* in .env
+docker compose up -d --build
+```
+
+### Account Recovery & Password Reset
+- Web users can request a 15-minute reset link on `/forgot-password` (sent via `RESEND_API_KEY` or `ESC_AUTH_RESET_WEBHOOK_URL`) and complete recovery at `/reset-password?token=...`.
+- Self-hosted operators without an email provider can issue a one-time reset token or set a new password directly via CLI:
+```bash
+esc auth reset-password user@example.com
+esc auth reset-password user@example.com --set-password "new-strong-password"
+```
+
 ---
 
 ## 5. Pricing & Subscription Plans
 
-Esc includes an **Initial Launch Special** configured for early adopters:
+Esc keeps billing simple with **3 Razorpay INR plans**:
 
-| Plan | Price | Monthly Quota | Key Features |
+| Plan | INR | Monthly Quota | Key Features |
 | :--- | :--- | :--- | :--- |
-| **Free Community** | **FREE** | 1,000 ops | Single repo, 3D spatial graph, AST parsing, community MCP gateway |
-| **Launch Special** | **₹49 / mo** (Rs. 49) | **25,000 ops** | Launch offer: Real-time watcher (<50ms), 3D blast radius, decision flowcharts, Razorpay UPI/QR/Cards |
-| **Pro Developer** | **$29 / mo** | 25,000 ops | Global Pro tier features |
-| **Team Collaboration**| **$99 / mo** | 100,000 ops | Multi-agent coordination, file locks, live Web UI multi-user sync |
-| **Enterprise Scale** | **$499 / mo** | 1,000,000+ ops| Unlimited quota, custom LLM models, audit export, dedicated SLA |
+| **Free** | **₹0** | 1,000 ops | Local indexing, 3D graph, AST parsing, community MCP gateway |
+| **Standard** | **₹49 / mo** | **25,000 ops** | Real-time watcher (<50ms), decision flowcharts, Razorpay UPI, QR, Cards & NetBanking |
+| **Pro** | **₹149 / mo** | **100,000 ops** | Cross-repo workspaces, PR blast-radius checks & multi-device sync |
 
-### Activating the Launch Special via CLI:
+### Managing Subscriptions via CLI:
 ```bash
 # Inspect all pricing plans
 esc billing plans
 
-# Subscribe to the ₹49 Launch Offer (generates Razorpay payment link)
-esc billing subscribe launch
+# Subscribe to Standard (₹49/mo) or Pro (₹149/mo)
+esc billing subscribe standard
 
 # Check active key status & credit quota
 esc billing status
@@ -182,7 +198,7 @@ If a hardware failure or power outage corrupts the primary SQLite database:
 
 ## 9. Webhook Integration Guide (Razorpay)
 
-Configure your Razorpay Dashboard webhook endpoint:
+Configure your **Razorpay Dashboard** webhook endpoint:
 - **Webhook URL**: `https://your-domain.com/api/billing/webhook`
 - **Secret**: Must match `RAZORPAY_WEBHOOK_SECRET`
 - **Active Events**:
@@ -191,6 +207,6 @@ Configure your Razorpay Dashboard webhook endpoint:
   - `payment.failed`
 
 Esc automatically enforces:
-- **HMAC-SHA256 Timing-Safe Signature Verification**
+- **Timing-Safe HMAC-SHA256 Webhook Verification** (`x-razorpay-signature` verified against raw request bytes)
 - **Idempotency Deduplication** (duplicate webhooks are acknowledged with status 200 without double crediting)
 - **Append-only Audit Logging** to `.esc/billing-audit.jsonl`

@@ -14,8 +14,6 @@ import {
   validateKey,
 } from '../packages/cli/src/commands/key';
 import { RazorpayBillingProvider } from '../packages/cli/src/billing/razorpay';
-import { StripeBillingProvider } from '../packages/cli/src/billing/provider';
-import { verifyStripeWebhook } from '../packages/cli/src/billing/webhook-signature';
 import { cleanup, makeTempProject } from './helpers';
 import { saveConfig, loadConfig } from '../packages/cli/src/config';
 
@@ -41,8 +39,6 @@ describe('System hardening regression tests', () => {
   beforeEach(() => {
     root = makeTempProject();
     for (const name of [
-      'STRIPE_SECRET_KEY',
-      'STRIPE_WEBHOOK_SECRET',
       'RAZORPAY_KEY_ID',
       'RAZORPAY_KEY_SECRET',
       'RAZORPAY_WEBHOOK_SECRET',
@@ -63,46 +59,48 @@ describe('System hardening regression tests', () => {
       `http://127.0.0.1:${server.port}/api/billing/webhook`,
       {
         method: 'POST',
-        body: JSON.stringify({ keyId: key.metadata.id, tier: 'enterprise' }),
+        body: JSON.stringify({ keyId: key.metadata.id, tier: 'pro' }),
       },
     );
     expect(response.status).toBe(403);
     expect(loadKeys(root)[0].billing?.tier).toBe('free');
   });
 
-  it('verifies Stripe raw bytes and rejects missing, modified and stale signatures over HTTP', async () => {
-    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_local');
-    vi.stubEnv('STRIPE_WEBHOOK_SECRET', 'test-secret');
+  it('verifies Razorpay raw bytes and rejects missing or modified signatures over HTTP', async () => {
+    vi.stubEnv('RAZORPAY_KEY_ID', 'rzp_test_local');
+    vi.stubEnv('RAZORPAY_KEY_SECRET', 'rzp_secret_local');
+    vi.stubEnv('RAZORPAY_WEBHOOK_SECRET', 'test-secret');
     const key = generateKey('target', undefined, root);
     server = await createEscServer({ port: 0, projectRoot: root });
     const raw = JSON.stringify(
-      { id: 'evt_raw', type: 'invoice.payment_failed', keyId: key.metadata.id },
+      {
+        id: 'evt_rzp_raw_1',
+        event: 'payment.failed',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_fail_1',
+              notes: { keyId: key.metadata.id, tier: 'standard' },
+            },
+          },
+        },
+      },
       null,
       2,
     );
-    const timestamp = Math.floor(Date.now() / 1000);
-    const signature = (time: number) =>
-      `t=${time},v1=${createHmac('sha256', 'test-secret').update(`${time}.${raw}`).digest('hex')}`;
-    const send = (body: string, sig?: string) =>
+    const sig = createHmac('sha256', 'test-secret').update(raw).digest('hex');
+    const send = (body: string, signature?: string) =>
       fetch(`http://127.0.0.1:${server!.port}/api/billing/webhook`, {
         method: 'POST',
         body,
-        headers: sig ? { 'stripe-signature': sig } : {},
+        headers: signature ? { 'x-razorpay-signature': signature } : {},
       });
     expect((await send(raw)).status).toBe(400);
-    expect((await send(raw + ' ', signature(timestamp))).status).toBe(400);
-    expect((await send(raw, signature(timestamp - 600))).status).toBe(400);
+    expect((await send(raw + ' ', sig)).status).toBe(400);
     expect(loadKeys(root)[0].billing?.status).toBe('active');
-    expect((await send(raw, signature(timestamp))).status).toBe(200);
+    expect((await send(raw, sig)).status).toBe(200);
     expect(loadKeys(root)[0].billing?.status).toBe('past_due');
-    expect((await send(raw)).status).toBe(400); // Verify even duplicate event deliveries.
-    expect(
-      verifyStripeWebhook(
-        raw,
-        `t=${timestamp},v1=bad,${signature(timestamp).split(',')[1]}`,
-        'test-secret',
-      ),
-    ).toBe(true);
+    expect((await send(raw)).status).toBe(400);
   });
 
   it('fails closed for Razorpay without a signature, secret or original body', async () => {
@@ -127,21 +125,7 @@ describe('System hardening regression tests', () => {
     );
   });
 
-  it('does not substitute simulated checkout sessions after live provider failures', async () => {
-    const stripe = new StripeBillingProvider(
-      'sk_test_local',
-      'test-secret',
-      root,
-    );
-    vi.spyOn(stripe as any, 'makeStripeRequest').mockRejectedValue(
-      new Error('network failure'),
-    );
-    await expect(stripe.createCheckoutSession('key', 'pro')).rejects.toThrow(
-      'unavailable',
-    );
-    await expect(stripe.createPortalSession('customer')).rejects.toThrow(
-      'unavailable',
-    );
+  it('does not substitute simulated checkout sessions after live Razorpay failures', async () => {
     const razorpay = new RazorpayBillingProvider(
       { keyId: 'test', keySecret: 'test' },
       root,
@@ -150,12 +134,16 @@ describe('System hardening regression tests', () => {
       new Error('network failure'),
     );
     await expect(
-      razorpay.createCheckoutSession('key', 'launch'),
+      razorpay.createCheckoutSession('key', 'standard'),
+    ).rejects.toThrow('unavailable');
+    await expect(
+      razorpay.createCheckoutSession('key', 'pro'),
     ).rejects.toThrow('unavailable');
   });
 
   it('rejects direct live credit top-ups without changing balances', async () => {
-    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_local');
+    vi.stubEnv('RAZORPAY_KEY_ID', 'rzp_test_local');
+    vi.stubEnv('RAZORPAY_KEY_SECRET', 'rzp_secret_local');
     const key = generateKey('admin', undefined, root, 'admin');
     server = await createEscServer({ port: 0, projectRoot: root });
     const response = await fetch(

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { AccountUser } from './api'
 
-export type AppRoute = '/' | '/payment' | '/signin' | '/signup'
+export type AppRoute = '/' | '/payment' | '/signin' | '/signup' | '/forgot-password' | '/reset-password'
 
 export interface LandingPageProps {
   user: AccountUser | null
@@ -221,15 +221,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({ user, onNavigate }) =>
           <div>
             <h3 className="card-title">Ready to activate Esc for your workflow?</h3>
             <p className="card-body">
-              Start free on Community (1,000 ops/mo) or upgrade to Launch Special (₹49 / mo) via
-              Razorpay UPI or Stripe.
+              Start free (₹0) or unlock Standard (₹49 / mo) and Pro (₹149 / mo) via Razorpay UPI,
+              QR, Cards, or NetBanking.
             </p>
           </div>
           <div className="cta-pair">
             <button
               type="button"
               className="btn-primary-solid"
-              onClick={() => onNavigate('/payment', { plan: 'launch' })}
+              onClick={() => onNavigate('/payment', { plan: 'standard' })}
             >
               View payment &amp; plans
             </button>

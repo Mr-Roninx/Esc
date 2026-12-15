@@ -10,7 +10,6 @@ import { createMcpServer } from '../../packages/cli/src/mcp'
 import { generateKey, loadKeys } from '../../packages/cli/src/commands/key'
 import { BILLING_PLANS } from '../../packages/cli/src/billing/types'
 import { RazorpayBillingProvider } from '../../packages/cli/src/billing/razorpay'
-import { StripeBillingProvider } from '../../packages/cli/src/billing/provider'
 import { topUpKeyCredits, upgradeKeyTier } from '../../packages/cli/src/billing/quota'
 import { cleanup, makeTempProject, seedProject } from '../helpers'
 
@@ -116,10 +115,10 @@ describe('Phase 0 Hardening Regressions', () => {
     root = makeTempProject()
     const admin = generateKey('admin', undefined, root, 'admin')
 
-    // All paid plans must define explicit priceInr
-    expect(BILLING_PLANS.pro.priceInr).toBeGreaterThan(49)
-    expect(BILLING_PLANS.team.priceInr).toBeGreaterThan(BILLING_PLANS.pro.priceInr!)
-    expect(BILLING_PLANS.enterprise.priceInr).toBeGreaterThan(BILLING_PLANS.team.priceInr!)
+    // All paid plans must define explicit monotonic priceInr
+    expect(BILLING_PLANS.standard.priceInr).toBe(49)
+    expect(BILLING_PLANS.pro.priceInr).toBe(149)
+    expect(BILLING_PLANS.pro.priceInr).toBeGreaterThan(BILLING_PLANS.standard.priceInr!)
 
     // Razorpay topUp rejects non-positive amounts and refuses live local credit minting
     const rzpSim = new RazorpayBillingProvider({}, root)
@@ -127,13 +126,14 @@ describe('Phase 0 Hardening Regressions', () => {
     const rzpLive = new RazorpayBillingProvider({ keyId: 'rzp_test_1', keySecret: 'secret_1' }, root)
     await expect(rzpLive.topUp(admin.metadata.id, 100)).rejects.toThrow(/verified payment workflow/)
 
-    // Stripe live topUp refuses free local minting and webhook rejects Razorpay-only events
-    const stripeLive = new StripeBillingProvider('sk_test_1', 'whsec_test_1', root)
-    await expect(stripeLive.topUp(admin.metadata.id, 50)).rejects.toThrow(/verified payment workflow/)
-    const rawRzpPayload = JSON.stringify({ event: 'order.paid', keyId: admin.metadata.id, tier: 'enterprise' })
-    const ts = Math.floor(Date.now() / 1000)
-    const sig = `t=${ts},v1=${createHmac('sha256', 'whsec_test_1').update(`${ts}.${rawRzpPayload}`).digest('hex')}`
-    expect((await stripeLive.handleWebhook(undefined, sig, rawRzpPayload)).handled).toBe(false)
+    // Razorpay webhook rejects underpaid INR amounts for the requested tier
+    const rzpWithSecret = new RazorpayBillingProvider({ keyId: 'rzp_test_1', keySecret: 'secret_1', webhookSecret: 'whsec_test_1' }, root)
+    const underpaidBody = JSON.stringify({
+      event: 'order.paid',
+      payload: { order: { entity: { id: 'order_1', amount: 4900, currency: 'INR', notes: { keyId: admin.metadata.id, tier: 'pro' } } } },
+    })
+    const underpaidSig = createHmac('sha256', 'whsec_test_1').update(underpaidBody).digest('hex')
+    expect((await rzpWithSecret.handleWebhook(undefined, underpaidSig, underpaidBody)).handled).toBe(false)
 
     // Top-up credits above base quota are preserved on upgrade
     topUpKeyCredits(admin.metadata.id, 5000, root)

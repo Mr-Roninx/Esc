@@ -30,6 +30,7 @@ import { cmdJob } from '../commands/job';
 import { cmdLocks } from '../commands/locks';
 import { cmdKey } from '../commands/key';
 import { cmdApi } from '../commands/api';
+import { cmdAuth } from '../commands/auth';
 import { cmdBilling } from '../commands/billing';
 import { cmdStatus } from '../commands/status';
 import { cmdDoctor } from '../commands/doctor';
@@ -663,20 +664,38 @@ export function createDefaultDispatcher(): CliDispatcher {
   });
 
   d.register({
+    name: 'auth',
+    category: 'realtime',
+    summary: 'Manage local user account recovery and password resets',
+    usage: 'esc auth reset-password <email> [--set-password <pwd>] [--url <origin>]',
+    options: [
+      { name: 'set-password', type: 'string', description: 'Set a new password directly (8+ chars)' },
+      { name: 'url', type: 'string', description: 'Base origin URL for the reset link' },
+    ],
+    examples: [
+      'esc auth reset-password builder@example.com',
+      'esc auth reset-password builder@example.com --set-password "new-strong-password"',
+    ],
+    handler: async (args, opts) => {
+      await cmdAuth(args, opts);
+    },
+  });
+
+  d.register({
     name: 'billing',
     aliases: ['pay', 'sub', 'upgrade'],
     category: 'realtime',
     summary:
-      'Manage subscriptions, API key quotas, Stripe checkout and credit top-ups',
+      'Manage subscriptions, API key quotas, Razorpay checkout and credit top-ups',
     usage: 'esc billing <plans|status|subscribe|portal|topup|simulate> [args]',
     options: [
       { name: 'key', type: 'string', description: 'Target API key ID or prefix' },
-      { name: 'tier', type: 'string', description: 'Target tier (pro, team, enterprise)' },
+      { name: 'tier', type: 'string', description: 'Target tier (standard, pro)' },
     ],
     examples: [
       'esc billing plans',
       'esc billing status',
-      'esc billing subscribe pro',
+      'esc billing subscribe standard',
       'esc billing portal',
       'esc billing topup 10',
       'esc billing simulate checkout_completed --tier pro',

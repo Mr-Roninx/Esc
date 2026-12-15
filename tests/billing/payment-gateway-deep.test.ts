@@ -1,10 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 
 import { BILLING_PLANS } from '../../packages/cli/src/billing/types'
 import { checkQuota, consumeQuota, upgradeKeyTier, readBillingAudit } from '../../packages/cli/src/billing/quota'
 import {
+  RazorpayBillingProvider,
   SimulatedBillingProvider,
+  getBillingProvider,
+  getConfiguredGateways,
   isWebhookProcessed,
 } from '../../packages/cli/src/billing/provider'
 import { generateKey, loadKeys, saveKeys } from '../../packages/cli/src/commands/key'
@@ -30,7 +33,7 @@ describe('Payment & Billing Gateway Deep Suite', () => {
     expect(metadata.billing?.tier).toBe('free')
 
     const webhookPayload = {
-      id: 'evt_stripe_idempotent_998877',
+      id: 'evt_sim_idempotent_998877',
       type: 'checkout.session.completed',
       keyId: metadata.id,
       tier: 'pro',
@@ -48,7 +51,7 @@ describe('Payment & Billing Gateway Deep Suite', () => {
     const res1 = await provider.handleWebhook(webhookPayload)
     expect(res1.handled).toBe(true)
     expect(res1.details?.idempotentDuplicate).toBeUndefined()
-    expect(isWebhookProcessed('evt_stripe_idempotent_998877', root)).toBe(true)
+    expect(isWebhookProcessed('evt_sim_idempotent_998877', root)).toBe(true)
 
     const keyAfterFirst = loadKeys(root).find((k) => k.id === metadata.id)!
     expect(keyAfterFirst.billing?.tier).toBe('pro')
@@ -98,24 +101,19 @@ describe('Payment & Billing Gateway Deep Suite', () => {
   it('handles subscription tier progression and calculates dynamic quota adjustments', () => {
     const { key: _key, metadata } = generateKey('Tier Progression Key', undefined, root)
 
-    // Free -> Pro
-    upgradeKeyTier(metadata.id, 'pro', { customerId: 'cus_pro_1' }, root)
+    // Free -> Standard
+    upgradeKeyTier(metadata.id, 'standard', { customerId: 'cus_std_1' }, root)
     let keyMeta = loadKeys(root).find((k) => k.id === metadata.id)!
-    expect(keyMeta.billing?.tier).toBe('pro')
+    expect(keyMeta.billing?.tier).toBe('standard')
     expect(keyMeta.billing?.creditsRemaining).toBe(25000)
     expect(keyMeta.billing?.creditsMonthlyQuota).toBe(25000)
 
-    // Pro -> Team
-    upgradeKeyTier(metadata.id, 'team', { customerId: 'cus_team_1' }, root)
+    // Standard -> Pro
+    upgradeKeyTier(metadata.id, 'pro', { customerId: 'cus_pro_1' }, root)
     keyMeta = loadKeys(root).find((k) => k.id === metadata.id)!
-    expect(keyMeta.billing?.tier).toBe('team')
+    expect(keyMeta.billing?.tier).toBe('pro')
     expect(keyMeta.billing?.creditsRemaining).toBe(100000)
-
-    // Team -> Enterprise
-    upgradeKeyTier(metadata.id, 'enterprise', { customerId: 'cus_enterprise_1' }, root)
-    keyMeta = loadKeys(root).find((k) => k.id === metadata.id)!
-    expect(keyMeta.billing?.tier).toBe('enterprise')
-    expect(keyMeta.billing?.creditsRemaining).toBeGreaterThanOrEqual(1000000)
+    expect(keyMeta.billing?.creditsMonthlyQuota).toBe(100000)
   })
 
   it('enforces past-due delinquency restrictions and gates mutating execution', async () => {
@@ -164,5 +162,41 @@ describe('Payment & Billing Gateway Deep Suite', () => {
     const topUpAudit = audits.find((a) => a.op === 'topup_credits' && a.keyId === metadata.id)
     expect(topUpAudit).toBeDefined()
     expect(topUpAudit?.remaining).toBe(initialCredits + 25000)
+  })
+
+  it('selects Razorpay as sole live gateway and creates INR checkout for paid tiers only', async () => {
+    vi.stubEnv('RAZORPAY_KEY_ID', 'rzp_test_123')
+    vi.stubEnv('RAZORPAY_KEY_SECRET', 'rzp_secret_123')
+
+    try {
+      expect(getConfiguredGateways()).toEqual({ razorpay: true })
+      const activeProvider = getBillingProvider(root)
+      expect(activeProvider.name).toBe('razorpay')
+      expect(activeProvider).toBeInstanceOf(RazorpayBillingProvider)
+
+      const requestSpy = vi
+        .spyOn(activeProvider as RazorpayBillingProvider, 'makeRazorpayRequest' as any)
+        .mockResolvedValue({
+          id: 'plink_test_49',
+          short_url: 'https://rzp.io/i/plink_test_49',
+        })
+
+      await expect(activeProvider.createCheckoutSession('key-1', 'free')).rejects.toThrow(
+        'Unsupported Razorpay subscription tier: free'
+      )
+
+      const stdSession = await activeProvider.createCheckoutSession('key-1', 'standard')
+      expect(stdSession.provider).toBe('razorpay')
+      expect(stdSession.amountPaise).toBe(4900)
+      expect(stdSession.currency).toBe('INR')
+      expect(stdSession.checkoutUrl).toBe('https://rzp.io/i/plink_test_49')
+
+      const proSession = await activeProvider.createCheckoutSession('key-2', 'pro')
+      expect(proSession.provider).toBe('razorpay')
+      expect(proSession.amountPaise).toBe(14900)
+      expect(requestSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

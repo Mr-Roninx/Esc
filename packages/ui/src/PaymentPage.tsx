@@ -1,11 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   apiFetch,
   ApiError,
+  changePasswordAccount,
+  issueCliToken,
   type AccountUser,
   type BillingPlan,
   type BillingStatusResponse,
   type CheckoutResponse,
+  type CliTokenResponse,
   type PlansResponse,
 } from './api'
 import type { AppRoute } from './LandingPage'
@@ -16,76 +19,59 @@ export interface PaymentPageProps {
   onNavigate: (route: AppRoute, options?: { plan?: string; next?: string }) => void
 }
 
-type CurrencyMode = 'INR' | 'USD'
-
 const FALLBACK_PLANS: BillingPlan[] = [
   {
     tier: 'free',
-    name: 'Free Community',
-    priceUsd: 0,
+    name: 'Free',
     priceInr: 0,
+    currency: 'INR',
     interval: 'month',
     monthlyQuota: 1000,
     features: [
-      'Single-repository local indexing',
-      '3D spatial graph across Z=0, Z=1, Z=2',
-      'CLI commands and local MCP gateway',
+      'Unmetered local CLI scans & stdio MCP',
+      'Single-repository local 3D spatial graph',
+      'Deterministic AST symbols & trace',
+      '1,000 API / daemon ops per month',
     ],
   },
   {
-    tier: 'launch',
-    name: 'Launch Special',
-    priceUsd: 0.6,
+    tier: 'standard',
+    name: 'Standard',
     priceInr: 49,
+    currency: 'INR',
     interval: 'month',
     monthlyQuota: 25000,
-    badge: 'LAUNCH OFFER',
+    badge: 'POPULAR',
     features: [
-      'Real-time sub-50ms AST watcher',
-      'Cross-plane 3D blast radius shield',
-      '25,000 monthly operational credits',
+      'Single workspace real-time watcher (<50ms)',
+      '25,000 monthly operational compute credits',
+      'Full control-flow logic tree extraction',
       'Razorpay UPI, QR, Cards & NetBanking',
     ],
   },
   {
     tier: 'pro',
-    name: 'Pro Developer',
-    priceUsd: 29,
-    priceInr: 2499,
-    interval: 'month',
-    monthlyQuota: 25000,
-    badge: 'POPULAR',
-    features: [
-      'Unlimited local projects and queries',
-      'Control-flow logic tree extraction',
-      'Priority issue support',
-    ],
-  },
-  {
-    tier: 'team',
-    name: 'Team Collaboration',
-    priceUsd: 99,
-    priceInr: 7999,
+    name: 'Pro',
+    priceInr: 149,
+    currency: 'INR',
     interval: 'month',
     monthlyQuota: 100000,
-    badge: 'TEAM',
+    badge: 'PRO',
     features: [
-      'Everything in Pro Developer',
-      'Multi-agent TTL claim locking',
-      'Up to 5 seats and priority webhooks',
+      'Everything in Standard',
+      'Unlimited local & cross-repo workspaces',
+      '100,000 monthly operational compute credits',
+      'GitHub PR blast-radius checks & multi-device sync',
     ],
   },
 ]
 
-function formatPlanPrice(plan: BillingPlan, currency: CurrencyMode): string {
-  if (plan.priceUsd === 0) {
-    return currency === 'INR' ? '₹0' : '$0'
-  }
-  if (currency === 'INR') {
-    const inr = plan.priceInr ?? Math.round(plan.priceUsd * 85)
-    return `₹${inr.toLocaleString('en-IN')}`
-  }
-  return `$${plan.priceUsd}`
+function formatInrPrice(plan: BillingPlan): string {
+  return `₹${(plan.priceInr ?? 0).toLocaleString('en-IN')}`
+}
+
+function formatActivityLabel(op: string): string {
+  return op.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
 }
 
 export const PaymentPage: React.FC<PaymentPageProps> = ({
@@ -94,28 +80,44 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
   onNavigate,
 }) => {
   const [plans, setPlans] = useState<BillingPlan[]>(FALLBACK_PLANS)
-  const [billingProvider, setBillingProvider] = useState<'razorpay' | 'stripe' | 'simulated'>('simulated')
+  const [billingProvider, setBillingProvider] = useState<'razorpay' | 'simulated'>('simulated')
+  const [availableProviders, setAvailableProviders] = useState<{ razorpay: boolean }>({
+    razorpay: false,
+  })
   const [liveBillingReady, setLiveBillingReady] = useState(false)
-  const [currency, setCurrency] = useState<CurrencyMode>('INR')
   const [selectedTier, setSelectedTier] = useState<BillingPlan['tier']>(() => {
     if (
       initialPlan === 'free' ||
-      initialPlan === 'launch' ||
-      initialPlan === 'pro' ||
-      initialPlan === 'team' ||
-      initialPlan === 'enterprise'
+      initialPlan === 'standard' ||
+      initialPlan === 'pro'
     ) {
       return initialPlan
     }
-    return 'launch'
+    return 'standard'
   })
 
   const [status, setStatus] = useState<BillingStatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
+  const [issuingToken, setIssuingToken] = useState(false)
+  const [cliTokenResult, setCliTokenResult] = useState<CliTokenResponse | null>(null)
+  const [copiedCli, setCopiedCli] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [checkoutResult, setCheckoutResult] = useState<CheckoutResponse | null>(null)
   const [portalMessage, setPortalMessage] = useState<string | null>(null)
+
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [passwordStatus, setPasswordStatus] = useState<{ ok: boolean; text: string } | null>(null)
+  const [changingPassword, setChangingPassword] = useState(false)
+
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const loadBillingData = useCallback(async () => {
     setLoading(true)
@@ -127,6 +129,9 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
       }
       if (plansRes.billingProvider) {
         setBillingProvider(plansRes.billingProvider)
+      }
+      if (plansRes.availableProviders) {
+        setAvailableProviders(plansRes.availableProviders)
       }
       setLiveBillingReady(Boolean(plansRes.liveBillingReady))
 
@@ -155,9 +160,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
     void loadBillingData()
   }, [loadBillingData])
 
-  const selfServePlans = plans.filter((p) => p.tier !== 'enterprise')
-  const enterprisePlan = plans.find((p) => p.tier === 'enterprise')
-  const activePlan = plans.find((p) => p.tier === selectedTier) || selfServePlans[0]
+  const activePlan = plans.find((p) => p.tier === selectedTier) || plans[0]
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -170,7 +173,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
 
     if (activePlan.tier === 'free') {
       setCheckoutResult(null)
-      setPortalMessage('Your account already includes Free Community access (1,000 ops/mo).')
+      setPortalMessage('Your account already includes Free access (1,000 ops/mo).')
       return
     }
 
@@ -198,6 +201,30 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
     }
   }
 
+  const handleIssueCliToken = async () => {
+    setIssuingToken(true)
+    setErrorMsg(null)
+    setCopiedCli(false)
+    try {
+      const issued = await issueCliToken()
+      setCliTokenResult(issued)
+      await loadBillingData()
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to generate CLI key')
+    } finally {
+      setIssuingToken(false)
+    }
+  }
+
+  const handleCopyCliCmd = (cmd: string) => {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(cmd)
+    }
+    setCopiedCli(true)
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = setTimeout(() => setCopiedCli(false), 1800)
+  }
+
   const handleOpenPortal = async () => {
     if (!user) {
       onNavigate('/signin', { next: '/payment' })
@@ -223,45 +250,68 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
     }
   }
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setPasswordStatus(null)
+    if (!currentPassword || newPassword.length < 8) {
+      setPasswordStatus({
+        ok: false,
+        text: 'Enter your current password and a new password of at least 8 characters.',
+      })
+      return
+    }
+    setChangingPassword(true)
+    try {
+      const res = await changePasswordAccount({ currentPassword, newPassword })
+      setCurrentPassword('')
+      setNewPassword('')
+      setPasswordStatus({ ok: true, text: res.message })
+    } catch (err) {
+      setPasswordStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update password.',
+      })
+    } finally {
+      setChangingPassword(false)
+    }
+  }
+
+  const quotaPct = status
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          status.billing.creditsMonthlyQuota > 0
+            ? Math.round((status.billing.creditsRemaining / status.billing.creditsMonthlyQuota) * 100)
+            : 0
+        )
+      )
+    : 100
+
   const payButtonLabel = !user
-    ? `Sign in to subscribe (${activePlan ? formatPlanPrice(activePlan, currency) : ''})`
+    ? `Sign in to pay (${activePlan ? formatInrPrice(activePlan) : ''})`
     : activePlan?.tier === 'free'
-      ? 'Continue with Free Community'
+      ? 'Continue on Free tier'
       : submitting
-        ? 'Preparing checkout...'
-        : `Pay ${formatPlanPrice(activePlan, currency)} / ${activePlan.interval}`
+        ? 'Creating Razorpay link...'
+        : `Pay ${formatInrPrice(activePlan)} / ${activePlan.interval} via Razorpay`
 
   return (
     <div className="page-container">
       <section className="page-header-block" aria-labelledby="payment-heading">
         <div className="payment-title-row">
           <div>
-            <p className="section-label">Billing &amp; Checkout</p>
+            <p className="section-label">Razorpay Billing Dashboard</p>
             <h1 id="payment-heading" className="page-title">
-              Plans and payment
+              Plans &amp; payment dashboard
             </h1>
             <p className="page-subtitle">
-              Choose an operational tier. INR payments settle via Razorpay; USD payments settle via Stripe.
+              Instant INR billing settled via Razorpay UPI, QR, Cards, and NetBanking.
             </p>
           </div>
 
-          <div className="segmented-control" role="group" aria-label="Display currency">
-            <button
-              type="button"
-              aria-pressed={currency === 'INR'}
-              className={currency === 'INR' ? 'is-active' : ''}
-              onClick={() => setCurrency('INR')}
-            >
-              INR (₹)
-            </button>
-            <button
-              type="button"
-              aria-pressed={currency === 'USD'}
-              className={currency === 'USD' ? 'is-active' : ''}
-              onClick={() => setCurrency('USD')}
-            >
-              USD ($)
-            </button>
+          <div className="razorpay-rail-chip" aria-label="Payment gateway currency">
+            INR (₹) · Razorpay
           </div>
         </div>
 
@@ -269,28 +319,45 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
         <div className="status-banner-grid">
           <div className="obsidian-card compact-card">
             <span className="mono-badge">
-              {liveBillingReady
-                ? `Gateway: ${billingProvider.toUpperCase()} LIVE`
-                : 'Gateway: Local Sandbox'}
+              {availableProviders.razorpay || liveBillingReady
+                ? 'Gateway: RAZORPAY LIVE (INR)'
+                : `Gateway: ${billingProvider === 'razorpay' ? 'RAZORPAY' : 'LOCAL SANDBOX'} (INR)`}
             </span>
             <p className="card-body">
               {liveBillingReady
-                ? 'Verified merchant gateway credentials are active.'
-                : 'Configure RAZORPAY_KEY_ID or STRIPE_SECRET_KEY in .env to process real commercial charges.'}
+                ? 'Verified Razorpay merchant keys active for UPI, QR, Cards & NetBanking.'
+                : 'Configure RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET in .env to accept live INR payments.'}
             </p>
           </div>
 
           <div className="obsidian-card compact-card">
             {user && status ? (
-              <>
-                <span className="mono-badge">
-                  Account: {user.email} · {status.billing.tier.toUpperCase()}
-                </span>
+              <div className="quota-dashboard-summary">
+                <div className="quota-header-row">
+                  <span className="mono-badge">
+                    {user.email} · {status.billing.tier.toUpperCase()}
+                  </span>
+                  <span
+                    className={`status-pill ${status.billing.status === 'active' ? 'is-healthy' : 'is-warn'}`}
+                  >
+                    {status.billing.status.toUpperCase()}
+                  </span>
+                </div>
                 <p className="card-body">
-                  Credits remaining: {status.billing.creditsRemaining.toLocaleString()} /{' '}
-                  {status.billing.creditsMonthlyQuota.toLocaleString()} ops
+                  Credits remaining: <strong>{status.billing.creditsRemaining.toLocaleString('en-IN')}</strong> /{' '}
+                  {status.billing.creditsMonthlyQuota.toLocaleString('en-IN')} ops ({quotaPct}%)
                 </p>
-              </>
+                <div
+                  className="quota-meter-track"
+                  role="progressbar"
+                  aria-valuenow={quotaPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Monthly quota remaining"
+                >
+                  <div className="quota-meter-fill" style={{ width: `${quotaPct}%` }} />
+                </div>
+              </div>
             ) : (
               <div className="signed-out-prompt">
                 <div>
@@ -298,7 +365,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                   <p className="card-body">
                     {loading
                       ? 'Checking account status...'
-                      : 'Sign in or create an account to attach a subscription.'}
+                      : 'Sign in or create an account to manage Razorpay billing and quota.'}
                   </p>
                 </div>
                 <div className="cta-pair">
@@ -340,7 +407,7 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
         <fieldset className="plans-fieldset">
           <legend className="visually-hidden">Select subscription tier</legend>
           <div className="payment-plans-grid">
-            {selfServePlans.map((plan) => {
+            {plans.map((plan) => {
               const isSelected = selectedTier === plan.tier
               return (
                 <label
@@ -361,10 +428,10 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
                       {plan.badge && <span className="plan-tag">{plan.badge}</span>}
                     </div>
                     <div className="plan-figure">
-                      <span className="plan-amount">{formatPlanPrice(plan, currency)}</span>
+                      <span className="plan-amount">{formatInrPrice(plan)}</span>
                       <span className="plan-period">/ {plan.interval}</span>
                     </div>
-                    <p className="mono-quota">{plan.monthlyQuota.toLocaleString()} ops / month</p>
+                    <p className="mono-quota">{plan.monthlyQuota.toLocaleString('en-IN')} ops / month</p>
                     {plan.features && (
                       <ul className="plan-features">
                         {plan.features.map((feat) => (
@@ -380,32 +447,6 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
               )
             })}
           </div>
-
-          {enterprisePlan && (
-            <label
-              className={`obsidian-card enterprise-option-row ${selectedTier === 'enterprise' ? 'is-selected' : ''}`}
-            >
-              <input
-                type="radio"
-                name="subscriptionTier"
-                value="enterprise"
-                checked={selectedTier === 'enterprise'}
-                onChange={() => setSelectedTier('enterprise')}
-                className="visually-hidden"
-              />
-              <div>
-                <strong>{enterprisePlan.name}</strong>
-                <span className="enterprise-summary">
-                  {formatPlanPrice(enterprisePlan, currency)} / {enterprisePlan.interval} ·{' '}
-                  {enterprisePlan.monthlyQuota.toLocaleString()} ops / month · Audit ledger export &amp;
-                  99.9% SLA
-                </span>
-              </div>
-              <span className="plan-select-indicator">
-                {selectedTier === 'enterprise' ? 'Selected' : 'Select Enterprise'}
-              </span>
-            </label>
-          )}
         </fieldset>
 
         {/* Checkout Summary Panel */}
@@ -420,19 +461,15 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
             </div>
             <div className="summary-row">
               <dt>Monthly quota</dt>
-              <dd>{activePlan ? `${activePlan.monthlyQuota.toLocaleString()} ops` : '—'}</dd>
+              <dd>{activePlan ? `${activePlan.monthlyQuota.toLocaleString('en-IN')} ops` : '—'}</dd>
             </div>
             <div className="summary-row">
               <dt>Payment rail</dt>
-              <dd>
-                {currency === 'INR'
-                  ? 'Razorpay (UPI, QR, Cards, NetBanking)'
-                  : 'Stripe (Cards & Apple/Google Pay)'}
-              </dd>
+              <dd>Razorpay (UPI, QR, Cards, NetBanking)</dd>
             </div>
             <div className="summary-row summary-total">
               <dt>Total due today</dt>
-              <dd>{activePlan ? formatPlanPrice(activePlan, currency) : '—'}</dd>
+              <dd>{activePlan ? formatInrPrice(activePlan) : '—'}</dd>
             </div>
           </dl>
 
@@ -469,8 +506,128 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({
               </a>
             </div>
           )}
+
+          {user && (
+            <div className="cli-license-box">
+              <p className="section-label">Local CLI &amp; MCP Key</p>
+              <p className="card-body">
+                Bind your paid account to your local Esc CLI and MCP server. Rotating replaces any
+                prior key.
+              </p>
+              <button
+                type="button"
+                className="btn-secondary-outline btn-sm btn-full"
+                disabled={issuingToken}
+                onClick={handleIssueCliToken}
+              >
+                {issuingToken
+                  ? 'Issuing CLI key...'
+                  : cliTokenResult
+                    ? 'Rotate CLI / MCP key'
+                    : 'Generate CLI / MCP key'}
+              </button>
+              {cliTokenResult && (
+                <div className="cli-token-reveal" role="status">
+                  <code>{cliTokenResult.cliCommand}</code>
+                  <button
+                    type="button"
+                    className="btn-copy-inline"
+                    onClick={() => handleCopyCliCmd(cliTokenResult.cliCommand)}
+                    aria-label="Copy CLI activation command"
+                  >
+                    {copiedCli ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </aside>
       </form>
+
+      {user && (
+        <section
+          className="dashboard-extras-grid"
+          aria-label="Recent billing activity and account security"
+        >
+          <div className="obsidian-card">
+            <p className="section-label">Billing Ledger</p>
+            <h2 className="card-title">Recent billing activity</h2>
+            {status?.recentActivity && status.recentActivity.length > 0 ? (
+              <ul className="activity-list">
+                {status.recentActivity.map((entry, idx) => (
+                  <li key={`${entry.ts}-${idx}`} className="activity-row">
+                    <div>
+                      <span className="activity-op">{formatActivityLabel(entry.op)}</span>
+                      <span className="activity-ts">
+                        {new Date(entry.ts).toLocaleString()} · {entry.tier.toUpperCase()}
+                      </span>
+                    </div>
+                    <span className="activity-balance">
+                      {entry.remaining.toLocaleString('en-IN')} ops
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="card-body">
+                No payment or usage ledger events recorded yet for this account.
+              </p>
+            )}
+          </div>
+
+          <div className="obsidian-card">
+            <p className="section-label">Account Security</p>
+            <h2 className="card-title">Update password</h2>
+            <p className="card-body">
+              Rotating your password immediately signs out any other active browser sessions.
+            </p>
+            {passwordStatus && (
+              <div
+                className={`feedback-alert ${passwordStatus.ok ? 'is-info' : 'is-error'}`}
+                role={passwordStatus.ok ? 'status' : 'alert'}
+              >
+                {passwordStatus.text}
+              </div>
+            )}
+            <form onSubmit={handleChangePassword} className="inline-password-form" noValidate>
+              <div className="form-field">
+                <label htmlFor="dash-current-password" className="form-label">
+                  Current password
+                </label>
+                <input
+                  id="dash-current-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="form-input"
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="dash-new-password" className="form-label">
+                  New password
+                </label>
+                <input
+                  id="dash-new-password"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="form-input"
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn-secondary-outline btn-sm"
+                disabled={changingPassword}
+              >
+                {changingPassword ? 'Updating...' : 'Update password'}
+              </button>
+            </form>
+          </div>
+        </section>
+      )}
     </div>
   )
 }

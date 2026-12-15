@@ -145,7 +145,7 @@ export function checkAndRollPeriod(
     if (Date.now() >= periodEnd) {
       const isPaidExternal =
         key.billing.tier !== 'free' &&
-        (key.billing.paymentProvider === 'stripe' || key.billing.paymentProvider === 'razorpay')
+        key.billing.paymentProvider === 'razorpay'
       const now = new Date()
 
       if (isPaidExternal) {

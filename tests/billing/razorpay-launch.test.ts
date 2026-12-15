@@ -20,26 +20,26 @@ describe('Razorpay Rs. 49 Initial Launch Special & Payment Gateway Suite', () =>
     } catch {}
   })
 
-  it('configures the launch plan with Rs. 49 pricing and 25,000 monthly operations', () => {
-    const launchPlan = BILLING_PLANS.launch
-    expect(launchPlan).toBeDefined()
-    expect(launchPlan.tier).toBe('launch')
-    expect(launchPlan.name).toBe('Launch Special')
-    expect(launchPlan.priceInr).toBe(49)
-    expect(launchPlan.currency).toBe('INR')
-    expect(launchPlan.monthlyQuota).toBe(25000)
-    expect(launchPlan.badge).toContain('LAUNCH OFFER - RS. 49')
-    expect(launchPlan.features.length).toBeGreaterThanOrEqual(4)
+  it('configures the standard plan with Rs. 49 pricing and 25,000 monthly operations', () => {
+    const standardPlan = BILLING_PLANS.standard
+    expect(standardPlan).toBeDefined()
+    expect(standardPlan.tier).toBe('standard')
+    expect(standardPlan.name).toBe('Standard')
+    expect(standardPlan.priceInr).toBe(49)
+    expect(standardPlan.currency).toBe('INR')
+    expect(standardPlan.monthlyQuota).toBe(25000)
+    expect(standardPlan.badge).toContain('POPULAR')
+    expect(standardPlan.features.length).toBeGreaterThanOrEqual(4)
   })
 
   it('creates a Razorpay checkout session with exact 4900 paise calculation', async () => {
     const { metadata } = generateKey('Razorpay Developer', undefined, root)
     const provider = new RazorpayBillingProvider({}, root)
 
-    const session = await provider.createCheckoutSession(metadata.id, 'launch')
+    const session = await provider.createCheckoutSession(metadata.id, 'standard')
 
     expect(session.provider).toBe('razorpay')
-    expect(session.tier).toBe('launch')
+    expect(session.tier).toBe('standard')
     expect(session.amountPaise).toBe(4900) // Rs. 49 = 4900 paise
     expect(session.currency).toBe('INR')
     expect(session.sessionId).toContain('order_rzp_')
@@ -75,8 +75,8 @@ describe('Razorpay Rs. 49 Initial Launch Special & Payment Gateway Suite', () =>
     expect(provider.verifyWebhookSignature(rawBody, forgedSignature)).toBe(false)
   })
 
-  it('handles Razorpay payment.captured webhook and upgrades key to launch tier', async () => {
-    const { metadata } = generateKey('Launch Subscriber', undefined, root)
+  it('handles Razorpay payment.captured webhook and upgrades key to standard tier', async () => {
+    const { metadata } = generateKey('Standard Subscriber', undefined, root)
     const webhookSecret = 'whsec_rzp_live_secret_xyz'
     const provider = new RazorpayBillingProvider({ webhookSecret }, root)
 
@@ -96,7 +96,7 @@ describe('Razorpay Rs. 49 Initial Launch Special & Payment Gateway Suite', () =>
             customer_id: 'cus_rzp_user_1',
             notes: {
               keyId: metadata.id,
-              tier: 'launch',
+              tier: 'standard',
             },
           },
         },
@@ -112,19 +112,19 @@ describe('Razorpay Rs. 49 Initial Launch Special & Payment Gateway Suite', () =>
     const result = await provider.handleWebhook(webhookPayload, signature, rawBody)
     expect(result.handled).toBe(true)
     expect(result.details?.upgraded).toBe(true)
-    expect(result.details?.tier).toBe('launch')
+    expect(result.details?.tier).toBe('standard')
     expect(result.details?.amountInr).toBe(49)
 
     // Verify key in .esc/keys.json
     const keyAfter = loadKeys(root).find((k) => k.id === metadata.id)!
-    expect(keyAfter.billing?.tier).toBe('launch')
+    expect(keyAfter.billing?.tier).toBe('standard')
     expect(keyAfter.billing?.creditsRemaining).toBe(25000)
     expect(keyAfter.billing?.creditsMonthlyQuota).toBe(25000)
     expect(keyAfter.billing?.paymentProvider).toBe('razorpay')
 
     // Verify financial audit ledger
     const audits = readBillingAudit(10, root)
-    const upgradeAudit = audits.find((a) => a.op === 'upgrade_to_launch' && a.keyId === metadata.id)
+    const upgradeAudit = audits.find((a) => a.op === 'upgrade_to_standard' && a.keyId === metadata.id)
     expect(upgradeAudit).toBeDefined()
     expect(upgradeAudit?.remaining).toBe(25000)
   })
@@ -145,7 +145,7 @@ describe('Razorpay Rs. 49 Initial Launch Special & Payment Gateway Suite', () =>
             status: 'paid',
             notes: {
               keyId: metadata.id,
-              tier: 'launch',
+              tier: 'standard',
             },
           },
         },
@@ -166,11 +166,11 @@ describe('Razorpay Rs. 49 Initial Launch Special & Payment Gateway Suite', () =>
 
     // Audit log has exactly 1 upgrade
     const audits = readBillingAudit(10, root)
-    const upgrades = audits.filter((a) => a.op === 'upgrade_to_launch' && a.keyId === metadata.id)
+    const upgrades = audits.filter((a) => a.op === 'upgrade_to_standard' && a.keyId === metadata.id)
     expect(upgrades).toHaveLength(1)
   })
 
-  it('renders Rs. 49 pricing correctly in CLI billing plans command', async () => {
+  it('renders Rs. 49 Standard and Rs. 149 Pro pricing correctly in CLI billing plans command', async () => {
     let capturedOutput = ''
     const origLog = console.log
     console.log = (...args: any[]) => {
@@ -183,9 +183,11 @@ describe('Razorpay Rs. 49 Initial Launch Special & Payment Gateway Suite', () =>
       console.log = origLog
     }
 
-    expect(capturedOutput).toContain('Launch Special')
+    expect(capturedOutput).toContain('Standard')
     expect(capturedOutput).toContain('₹49/mo')
-    expect(capturedOutput).toContain('LAUNCH OFFER - RS. 49')
-    expect(capturedOutput).toContain('25,000 ops')
+    expect(capturedOutput).toContain(`${(25000).toLocaleString()} ops`)
+    expect(capturedOutput).toContain('Pro')
+    expect(capturedOutput).toContain('₹149/mo')
+    expect(capturedOutput).toContain(`${(100000).toLocaleString()} ops`)
   })
 })

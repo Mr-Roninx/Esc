@@ -23,10 +23,9 @@ export interface AuthResponse {
 }
 
 export interface BillingPlan {
-  tier: 'free' | 'launch' | 'pro' | 'team' | 'enterprise'
+  tier: 'free' | 'standard' | 'pro'
   name: string
-  priceUsd: number
-  priceInr?: number
+  priceInr: number
   currency?: string
   interval: string
   monthlyQuota: number
@@ -36,8 +35,29 @@ export interface BillingPlan {
 
 export interface PlansResponse {
   plans: BillingPlan[]
-  billingProvider?: 'razorpay' | 'stripe' | 'simulated'
+  billingProvider?: 'razorpay' | 'simulated'
   liveBillingReady?: boolean
+  availableProviders?: {
+    razorpay: boolean
+  }
+  resetEmailReady?: boolean
+}
+
+export interface BillingActivityItem {
+  ts: string
+  keyId: string
+  op: string
+  amount: number
+  remaining: number
+  tier: string
+}
+
+export interface CliTokenResponse {
+  token: string
+  keyId: string
+  prefix: string
+  role: 'operator'
+  cliCommand: string
 }
 
 export interface BillingStatusResponse {
@@ -45,14 +65,14 @@ export interface BillingStatusResponse {
   keyName: string
   prefix: string
   billing: {
-    tier: 'free' | 'launch' | 'pro' | 'team' | 'enterprise'
+    tier: 'free' | 'standard' | 'pro'
     status: 'active' | 'past_due' | 'canceled' | 'unpaid'
     customerId?: string
     subscriptionId?: string
     creditsRemaining: number
     creditsMonthlyQuota: number
     currentPeriodEnd: string | null
-    paymentProvider: 'stripe' | 'razorpay' | 'simulated'
+    paymentProvider: 'razorpay' | 'simulated'
   }
   quota: {
     allowed: boolean
@@ -62,6 +82,7 @@ export interface BillingStatusResponse {
     creditsRemaining: number
     monthlyQuota: number
   }
+  recentActivity?: BillingActivityItem[]
 }
 
 export interface CheckoutResponse {
@@ -69,7 +90,7 @@ export interface CheckoutResponse {
   checkoutUrl: string
   expiresAt: string
   tier: string
-  provider: 'stripe' | 'razorpay' | 'simulated'
+  provider: 'razorpay' | 'simulated'
   amountPaise?: number
   currency?: string
 }
@@ -179,4 +200,41 @@ export async function logoutAccount(): Promise<void> {
   } finally {
     setAuthToken('')
   }
+}
+
+export async function issueCliToken(): Promise<CliTokenResponse> {
+  return apiFetch<CliTokenResponse>('/api/auth/cli-token', {
+    method: 'POST',
+  })
+}
+
+export async function requestPasswordResetAccount(email: string): Promise<{
+  ok: boolean
+  deliveryConfigured: boolean
+  message: string
+}> {
+  return apiFetch('/api/auth/forgot-password', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  })
+}
+
+export async function resetPasswordAccount(payload: {
+  token: string
+  newPassword: string
+}): Promise<{ ok: boolean; message: string }> {
+  return apiFetch('/api/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function changePasswordAccount(payload: {
+  currentPassword: string
+  newPassword: string
+}): Promise<{ ok: boolean; message: string }> {
+  return apiFetch('/api/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
