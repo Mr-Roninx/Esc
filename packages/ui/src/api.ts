@@ -119,6 +119,12 @@ export function setAuthToken(token: string): void {
   }
 }
 
+const API_BASE_URL = (
+  (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || ''
+)
+  .trim()
+  .replace(/\/+$/, '')
+
 export async function apiFetch<T = unknown>(
   path: string,
   init: RequestInit = {}
@@ -133,7 +139,8 @@ export async function apiFetch<T = unknown>(
   }
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`
-  const res = await fetch(normalizedPath, {
+  const targetUrl = API_BASE_URL ? `${API_BASE_URL}${normalizedPath}` : normalizedPath
+  const res = await fetch(targetUrl, {
     ...init,
     headers,
   })

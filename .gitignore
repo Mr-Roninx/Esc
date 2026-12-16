@@ -56,3 +56,6 @@ fixtures/talenttwin-runtime-*/
 artifacts/
 esc-audit-*/
 typecheck.txt
+
+.vercel
+.env*

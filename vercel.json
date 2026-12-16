@@ -1,24 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "services": {
-    "ui": {
-      "root": "packages/ui",
-      "framework": "vite",
-      "outputDirectory": "dist",
-      "rewrites": [
-        { "source": "/(.*)", "destination": "/index.html" }
-      ]
-    },
-    "api": {
-      "root": ".",
-      "runtime": "container",
-      "entrypoint": "Dockerfile"
-    }
-  },
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build --workspace=@esc/ui",
+  "outputDirectory": "packages/ui/dist",
   "rewrites": [
-    { "source": "/api/(.*)", "destination": { "service": "api" } },
-    { "source": "/mcp", "destination": { "service": "api" } },
-    { "source": "/ws", "destination": { "service": "api" } },
-    { "source": "/(.*)", "destination": { "service": "ui" } }
+    { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
