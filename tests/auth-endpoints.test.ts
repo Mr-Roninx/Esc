@@ -424,4 +424,23 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
       await new Promise<void>((resolve) => webhookServer.close(() => resolve()));
     }
   });
+
+  it('supports container PORT and ESC_API_KEY fallback when binding non-local interfaces without pre-seeded keys', async () => {
+    process.env.PORT = '0';
+    process.env.ESC_API_KEY = 'esc_env_container_boot_token';
+    root = makeTempProject();
+    server = await createEscServer({ host: '0.0.0.0', projectRoot: root });
+    expect(server.port).toBeGreaterThan(0);
+
+    const health = await fetch(`http://127.0.0.1:${server.port}/api/health`);
+    expect(health.status).toBe(200);
+
+    const unauthProj = await fetch(`http://127.0.0.1:${server.port}/api/projects`);
+    expect(unauthProj.status).toBe(401);
+
+    const authProj = await fetch(`http://127.0.0.1:${server.port}/api/projects`, {
+      headers: { Authorization: 'Bearer esc_env_container_boot_token' },
+    });
+    expect(authProj.status).toBe(200);
+  });
 });

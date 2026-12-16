@@ -519,7 +519,7 @@ export async function createEscServer(
   const host = options.host ?? (options.tunnel ? '0.0.0.0' : '127.0.0.1');
   const localBinding = isLocalBinding(host);
   const allowWrite = options.allowWrite ?? false;
-  const staticToken = options.token;
+  const staticToken = options.token || process.env.ESC_API_KEY?.trim() || undefined;
   const keysAtStartup = loadKeys(projectRoot);
 
   if (
@@ -1613,16 +1613,24 @@ export async function createEscServer(
       server.removeListener('error', onError);
       resolve();
     };
+    const resolvedPort =
+      options.port ??
+      (process.env.PORT && Number.isFinite(Number(process.env.PORT))
+        ? Number(process.env.PORT)
+        : 3100);
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen(options.port ?? 3100, host);
+    server.listen(resolvedPort, host);
   });
 
   const address = server.address();
   const port =
     typeof address === 'object' && address !== null
       ? address.port
-      : (options.port ?? 3100);
+      : (options.port ??
+        (process.env.PORT && Number.isFinite(Number(process.env.PORT))
+          ? Number(process.env.PORT)
+          : 3100));
 
   return {
     server,

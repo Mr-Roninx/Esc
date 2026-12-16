@@ -214,10 +214,12 @@ export function createDefaultDispatcher(): CliDispatcher {
       'esc serve --stop',
     ],
     handler: async (args, opts) => {
-      const port = Number(opts.port ?? opts.p ?? 3100);
+      const envPort = process.env.PORT ? Number(process.env.PORT) : undefined;
+      const resolvedPort = opts.port ?? opts.p ?? (envPort && Number.isFinite(envPort) ? envPort : 3100);
+      const port = Number(resolvedPort);
       await cmdServe({
         port,
-        host: opts.host ? String(opts.host) : undefined,
+        host: opts.host ? String(opts.host) : process.env.HOST?.trim() || undefined,
         tunnel: Boolean(opts.tunnel),
         allowWrite: Boolean(opts['allow-write']),
         token: opts.token ? String(opts.token) : undefined,
