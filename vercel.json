@@ -5,6 +5,8 @@
   "buildCommand": "npm run build --workspace=@esc/ui",
   "outputDirectory": "packages/ui/dist",
   "rewrites": [
+    { "source": "/api/(.*)", "destination": "https://esc-api-cba0.onrender.com/api/$1" },
+    { "source": "/mcp", "destination": "https://esc-api-cba0.onrender.com/mcp" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }
