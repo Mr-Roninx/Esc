@@ -157,7 +157,73 @@ export function isLocalOrigin(origin: string | undefined): boolean {
   }
 }
 
-function validateRedirectUrl(rawUrl: unknown, allowedOrigin?: string): string | undefined {
+function normalizeAllowedOrigins(allowed?: string | readonly string[]): string[] {
+  if (!allowed) return [];
+  return typeof allowed === 'string' ? [allowed] : [...allowed];
+}
+
+function isOriginInAllowlist(
+  origin: string,
+  allowed?: string | readonly string[],
+): boolean {
+  const target = origin.toLowerCase();
+  return normalizeAllowedOrigins(allowed).some(
+    (candidate) => candidate.toLowerCase() === target,
+  );
+}
+
+function parseOriginList(raw?: string): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const origins: string[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.username || parsed.password) continue;
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const key = parsed.origin.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      origins.push(parsed.origin);
+    } catch {
+      // Ignore malformed origin entries rather than failing requests.
+    }
+  }
+  return origins;
+}
+
+/**
+ * Parse comma-separated origins from ESC_PUBLIC_ORIGIN and ESC_ALLOWED_ORIGINS.
+ * The first valid origin becomes primaryOrigin for password-reset links.
+ */
+export function resolveConfiguredOrigins(
+  rawPublicOrigin: string | undefined = process.env.ESC_PUBLIC_ORIGIN,
+  rawAllowedOrigins: string | undefined = process.env.ESC_ALLOWED_ORIGINS,
+): { primaryOrigin?: string; allowedOrigins: string[] } {
+  const allowedOrigins: string[] = [];
+  const seen = new Set<string>();
+  for (const origin of [
+    ...parseOriginList(rawPublicOrigin),
+    ...parseOriginList(rawAllowedOrigins),
+  ]) {
+    const key = origin.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      allowedOrigins.push(origin);
+    }
+  }
+  return {
+    primaryOrigin: allowedOrigins[0],
+    allowedOrigins,
+  };
+}
+
+function validateRedirectUrl(
+  rawUrl: unknown,
+  allowedOrigins?: string | readonly string[],
+): string | undefined {
   if (rawUrl === undefined || rawUrl === null || rawUrl === '') return undefined;
   if (typeof rawUrl !== 'string') {
     throw new HttpError(400, 'Redirect URL must be a string');
@@ -174,36 +240,21 @@ function validateRedirectUrl(rawUrl: unknown, allowedOrigin?: string): string | 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new HttpError(400, 'Redirect URL must use http or https');
   }
-  const sameConfiguredOrigin =
-    allowedOrigin && parsed.origin.toLowerCase() === allowedOrigin.toLowerCase();
-  if (!isLocalOrigin(parsed.origin) && !sameConfiguredOrigin) {
+  if (!isLocalOrigin(parsed.origin) && !isOriginInAllowlist(parsed.origin, allowedOrigins)) {
     throw new HttpError(400, 'Redirect URL origin is not allowed');
   }
   return parsed.toString();
-}
-
-function resolveConfiguredPublicOrigin(): string | undefined {
-  const raw = process.env.ESC_PUBLIC_ORIGIN?.trim();
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    if (parsed.username || parsed.password) return undefined;
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
-    return parsed.origin;
-  } catch {
-    return undefined;
-  }
 }
 
 function isAllowedOrigin(
   origin: string | undefined,
   hostHeader: string | undefined,
   localBinding: boolean,
-  publicOrigin?: string,
+  allowedOrigins?: string | readonly string[],
 ): boolean {
   if (!origin) return true;
   if (isLocalOrigin(origin)) return true;
-  if (publicOrigin && origin.toLowerCase() === publicOrigin.toLowerCase()) return true;
+  if (isOriginInAllowlist(origin, allowedOrigins)) return true;
   if (localBinding || !hostHeader) return false;
   try {
     const parsed = new URL(origin);
@@ -222,11 +273,11 @@ function applyCors(
   origin: string | undefined,
   hostHeader: string | undefined,
   localBinding: boolean,
-  publicOrigin?: string,
+  allowedOrigins?: string | readonly string[],
 ): void {
   if (!origin) return;
   res.setHeader('Vary', 'Origin');
-  if (!isAllowedOrigin(origin, hostHeader, localBinding, publicOrigin)) return;
+  if (!isAllowedOrigin(origin, hostHeader, localBinding, allowedOrigins)) return;
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -603,7 +654,7 @@ export async function createEscServer(
   ) => {
     const started = Date.now();
     const requestId = crypto.randomUUID();
-    const publicOrigin = resolveConfiguredPublicOrigin();
+    const { primaryOrigin: publicOrigin, allowedOrigins } = resolveConfiguredOrigins();
     res.setHeader('X-Request-ID', requestId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -625,7 +676,7 @@ export async function createEscServer(
 
     const origin = req.headers.origin;
     const hostHeader = req.headers.host;
-    applyCors(res, origin, hostHeader, localBinding, publicOrigin);
+    applyCors(res, origin, hostHeader, localBinding, allowedOrigins);
 
     const sseFallbackToken =
       (pathname === '/api/events' || pathname === '/ws')
@@ -662,7 +713,7 @@ export async function createEscServer(
       return;
     }
 
-    if (origin && !isAllowedOrigin(origin, hostHeader, localBinding, publicOrigin)) {
+    if (origin && !isAllowedOrigin(origin, hostHeader, localBinding, allowedOrigins)) {
       sendJson(res, 403, { error: 'Origin is not allowed' });
       return;
     }
@@ -1247,8 +1298,8 @@ export async function createEscServer(
           return;
         }
 
-        const successUrl = validateRedirectUrl(body.successUrl, publicOrigin);
-        const cancelUrl = validateRedirectUrl(body.cancelUrl, publicOrigin);
+        const successUrl = validateRedirectUrl(body.successUrl, allowedOrigins);
+        const cancelUrl = validateRedirectUrl(body.cancelUrl, allowedOrigins);
 
         const provider = getBillingProvider(projectRoot);
         if (process.env.ESC_REQUIRE_LIVE_BILLING === 'true' && provider.name === 'simulated') {
@@ -1291,7 +1342,7 @@ export async function createEscServer(
         if (!customerId) {
           throw new HttpError(400, 'customerId or keyId is required');
         }
-        const returnUrl = validateRedirectUrl(body.returnUrl, publicOrigin);
+        const returnUrl = validateRedirectUrl(body.returnUrl, allowedOrigins);
         const provider = getBillingProvider(projectRoot);
         const portal = await provider.createPortalSession(
           customerId,
@@ -1529,7 +1580,8 @@ export async function createEscServer(
       }
       const origin = req.headers.origin;
       const hostHeader = req.headers.host;
-      if (origin && !isAllowedOrigin(origin, hostHeader, localBinding)) {
+      const { allowedOrigins } = resolveConfiguredOrigins();
+      if (origin && !isAllowedOrigin(origin, hostHeader, localBinding, allowedOrigins)) {
         return failUpgrade('403 Forbidden');
       }
       if (localBinding && !isLocalOrigin(`http://${hostHeader || ''}`)) {

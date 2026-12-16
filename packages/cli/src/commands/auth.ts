@@ -4,6 +4,7 @@ import {
   setUserPasswordForCli,
 } from '../auth/users';
 import { badge, c } from '../interface/terminal';
+import { resolveConfiguredOrigins } from './serve';
 
 export interface AuthCommandOptions {
   'set-password'?: string;
@@ -36,7 +37,10 @@ export async function cmdAuth(
         return;
       }
 
-      const originBase = options.url || process.env.ESC_PUBLIC_ORIGIN || 'http://127.0.0.1:3100';
+      const originBase =
+        options.url ||
+        resolveConfiguredOrigins().primaryOrigin ||
+        'http://127.0.0.1:3100';
       const issued = issuePasswordResetForCli(email, originBase, projectRoot);
       console.log(`\n${badge('pass')} ${c.bold('One-Time Password Reset Link Issued (15 min expiry)')}`);
       console.log(`  Email:      ${c.cyan(issued.email)}`);

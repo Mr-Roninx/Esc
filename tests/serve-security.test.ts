@@ -1,7 +1,11 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createEscServer, ServeHandle } from '../packages/cli/src/commands/serve'
+import {
+  createEscServer,
+  resolveConfiguredOrigins,
+  ServeHandle,
+} from '../packages/cli/src/commands/serve'
 import { generateKey } from '../packages/cli/src/commands/key'
 import { cleanup, makeTempProject } from './helpers'
 
@@ -151,5 +155,68 @@ describe('HTTP daemon security', () => {
       expect.arrayContaining(['/api/health', '/api/projects'])
     )
     expect(entries.every((entry) => typeof entry.status === 'number')).toBe(true)
+  })
+
+  it('parses comma-separated ESC_PUBLIC_ORIGIN and ESC_ALLOWED_ORIGINS safely', () => {
+    const resolved = resolveConfiguredOrigins(
+      ' https://esc-engine.vercel.app/ , https://user:pass@bad.example , ftp://nope.example , https://esc-bice.vercel.app ',
+      'https://ESC-ENGINE.vercel.app, https://esc-my-projects-4246.vercel.app',
+    )
+    expect(resolved.primaryOrigin).toBe('https://esc-engine.vercel.app')
+    expect(resolved.allowedOrigins).toEqual([
+      'https://esc-engine.vercel.app',
+      'https://esc-bice.vercel.app',
+      'https://esc-my-projects-4246.vercel.app',
+    ])
+  })
+
+  it('allows multiple configured public origins while blocking unlisted origins', async () => {
+    const prevPublic = process.env.ESC_PUBLIC_ORIGIN
+    const prevAllowed = process.env.ESC_ALLOWED_ORIGINS
+    process.env.ESC_PUBLIC_ORIGIN = 'https://esc-engine.vercel.app, https://esc-bice.vercel.app'
+    process.env.ESC_ALLOWED_ORIGINS = 'https://esc-custom.example.com'
+
+    try {
+      const { baseUrl } = await start()
+
+      const allowedOne = await fetch(`${baseUrl}/api/health`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://esc-engine.vercel.app' },
+      })
+      expect(allowedOne.status).toBe(204)
+      expect(allowedOne.headers.get('access-control-allow-origin')).toBe(
+        'https://esc-engine.vercel.app',
+      )
+
+      const allowedTwo = await fetch(`${baseUrl}/api/health`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://esc-bice.vercel.app' },
+      })
+      expect(allowedTwo.status).toBe(204)
+      expect(allowedTwo.headers.get('access-control-allow-origin')).toBe(
+        'https://esc-bice.vercel.app',
+      )
+
+      const allowedExtra = await fetch(`${baseUrl}/api/health`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://esc-custom.example.com' },
+      })
+      expect(allowedExtra.status).toBe(204)
+      expect(allowedExtra.headers.get('access-control-allow-origin')).toBe(
+        'https://esc-custom.example.com',
+      )
+
+      const blocked = await fetch(`${baseUrl}/api/health`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://evil.example' },
+      })
+      expect(blocked.status).toBe(403)
+      expect(blocked.headers.get('access-control-allow-origin')).toBeNull()
+    } finally {
+      if (prevPublic === undefined) delete process.env.ESC_PUBLIC_ORIGIN
+      else process.env.ESC_PUBLIC_ORIGIN = prevPublic
+      if (prevAllowed === undefined) delete process.env.ESC_ALLOWED_ORIGINS
+      else process.env.ESC_ALLOWED_ORIGINS = prevAllowed
+    }
   })
 })
