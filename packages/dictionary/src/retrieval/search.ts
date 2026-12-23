@@ -28,7 +28,9 @@ const WEIGHT = { fileName: 2, folder: 0.3, declared: 1, text: 1.5, section: 1.5 
 
 /** How much a word counts that was not in the question itself. */
 const GIVEN = 0.5
-const KNOWN = 0.4
+const KNOWN = 0.6
+/** How much of the score depends on finding every word that was asked for. */
+const COVERED = 0.3
 
 type Counts = Map<string, number>
 type Place = keyof typeof WEIGHT
@@ -180,7 +182,7 @@ export class GraphSearch {
         if (asked) covered += value
         matched.push(word)
       }
-      total *= 0.5 + (0.5 * covered) / (possible || 1)
+      total *= 1 - COVERED + (COVERED * covered) / (possible || 1)
       if (file && SUPPORT_FILE.test(file)) total *= 0.4
       else if (file && TEST_FILE.test(file)) total *= wantsTests ? 0.7 : 0.4
       return { total, matched }

@@ -1,5 +1,3 @@
-import * as fs from 'fs'
-import * as path from 'path'
 import {
   NOTE_KINDS,
   addTaskNote,
@@ -11,6 +9,7 @@ import {
   startTask,
   type NoteKind,
 } from '../memory'
+import { requireProject } from '../config'
 
 interface TaskStartOptions {
   'no-llm'?: boolean
@@ -24,10 +23,7 @@ export interface TaskAgentOptions {
 export function cmdTaskStart(request: string, options: TaskStartOptions = {}): void {
   const projectRoot = process.cwd()
 
-  if (!fs.existsSync(path.join(projectRoot, '.esc', 'config.json'))) {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  requireProject(projectRoot)
 
   const { task, revision, existing } = startTask(projectRoot, request, resolveAgentId(options.agent))
   if (existing) {

@@ -115,3 +115,10 @@
 - Why: On Linux `..\\..\\etc` is one odd file name, so nothing escaped, but the tests expect it to be refused. Lint failures had kept them from running there.
 - Verified: In a Linux container the four tests fail with the old code and pass with the new. Windows: build, typecheck, lint and 518 tests pass (10 skipped, 9 of them need a database).
 - Not done / risks: One speed limit in `scalability-benchmark` was missed in the container (11.3 ms, limit 10). Rollback: revert the commit.
+
+## 2026-12-23 | Fixes from testing the live project
+- Request: Remove Resend; test the live project and fix everything found.
+- Changed: Resend removed from `packages/cli/src/auth/users.ts`, `.env.example`, `render.yaml` and the docs (the reset webhook stays). New `requireProject` in `packages/cli/src/config.ts` replaces the same check in 11 commands. Speed promises removed from the Standard plan and the docs. Page security headers in `vercel.json`. More everyday words and new weights in `packages/dictionary/src/retrieval`. Paper added as `docs/Esc-Base-Paper.pdf`. Tests in `tests/regressions/live-findings.test.ts`.
+- Why: Commands refused a project set up by `esc sync`. An update takes seconds, not under 50 ms. Other sites could show our sign-in page inside theirs.
+- Verified: Build, typecheck and lint pass. Vitest: 531 passed, 1 skipped, 1 failed. The failure is a time limit in `scalability-benchmark`, over it at 11.9 ms (limit 10) while other tests ran; alone it passed 2 of 3 runs, the third used 31 MB (limit 30). Built pages load with the new headers and cannot be framed. Right file in the first five, before and after: Flutter tools 36 to 38 of 40 with related words and 22 to 22 without; Python library, kept aside, 37 to 38 and 24 to 23.
+- Not done / risks: Plain questions without related words are still weak on unfamiliar projects. The headers are untested on Vercel itself until deployed. Rollback: revert the commit.

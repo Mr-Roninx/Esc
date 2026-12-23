@@ -12,7 +12,7 @@ This guide provides everything developers, architects, and AI agents need to run
 
 ## 1. Quick Start
 
-Esc provides deterministic, sub-50ms knowledge graph synchronization and AST understanding across your entire codebase.
+Esc provides deterministic knowledge graph synchronization and AST understanding across your entire codebase.
 
 ### One-Command Setup
 
@@ -38,7 +38,7 @@ npm run watch
 # or
 node packages/cli/dist/index.mjs watch
 ```
-- **Hot-Reindexing:** <50ms AST symbol extraction and SQLite projection update.
+- **Hot-Reindexing:** Re-reads only the files that changed. A full update takes a few seconds, longer on bigger projects.
 - **Debounced Batching:** 80ms coalescing window avoids redundant churn during rapid typing.
 - **Safety Ignores:** Automatically excludes `node_modules`, `.git`, `dist`, `.esc`, build outputs, and `.env*` files.
 
@@ -119,7 +119,7 @@ Add to your Claude Desktop config file (`claude_desktop_config.json`):
 
 | Command | Shortcut | Description |
 | :--- | :--- | :--- |
-| `esc watch` | `npm run watch` | Continuous real-time file watcher & hot-sync (<50ms) |
+| `esc watch` | `npm run watch` | Continuous real-time file watcher & hot-sync |
 | `esc watch status` | `npm run watch:status` | Check watcher lease, active PID, and pending queue |
 | `esc watch reconcile` | `npm run watch:reconcile`| Reconcile source hashes and commit verified revision |
 | `esc blast "<symbol>"` | `npm run blast` | Compute 3-plane semantic blast radius of any AST symbol |

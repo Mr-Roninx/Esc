@@ -1,6 +1,5 @@
-import * as fs from 'fs'
-import * as path from 'path'
 import { GraphSearch, JsonlStore } from '@esc/dictionary'
+import { requireProject } from '../config'
 
 interface QueryOptions {
   budget?: number
@@ -10,10 +9,7 @@ interface QueryOptions {
 export function cmdQuery(text: string, options: QueryOptions): void {
   const projectRoot = process.cwd()
 
-  if (!fs.existsSync(path.join(projectRoot, '.esc', 'config.json'))) {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  requireProject(projectRoot)
 
   const store = new JsonlStore(projectRoot)
   const budget = options.budget ?? 2000

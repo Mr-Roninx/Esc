@@ -4,6 +4,18 @@
   "installCommand": "npm ci",
   "buildCommand": "npm run build --workspace=@esc/ui",
   "outputDirectory": "packages/ui/dist",
+  "headers": [
+    {
+      "source": "/((?!api/|mcp$).*)",
+      "headers": [
+        { "key": "Content-Security-Policy", "value": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Permissions-Policy", "value": "camera=(), geolocation=(), microphone=()" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "https://esc-api-cba0.onrender.com/api/$1" },
     { "source": "/mcp", "destination": "https://esc-api-cba0.onrender.com/mcp" },

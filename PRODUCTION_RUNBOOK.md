@@ -1,7 +1,7 @@
 # Esc v1.3.0 Production Runbook & Deployment Guide
 
 ## 1. System Overview
-**Esc** is a developer tool and deterministic knowledge management engine that maintains a living 3D project memory for AI coding agents (Claude Code, Gemini CLI, Cursor, MCP clients). It synchronizes incremental file changes in sub-50ms, computes cross-plane semantic blast radiuses, extracts decision flowcharts, coordinates multi-agent jobs with fencing tokens, and provides strict API key authentication with Razorpay/Stripe billing gateways.
+**Esc** is a developer tool and deterministic knowledge management engine that maintains a living 3D project memory for AI coding agents (Claude Code, Gemini CLI, Cursor, MCP clients). It synchronizes incremental file changes, computes cross-plane semantic blast radiuses, extracts decision flowcharts, coordinates multi-agent jobs with fencing tokens, and provides strict API key authentication with Razorpay/Stripe billing gateways.
 
 ---
 
@@ -59,8 +59,7 @@ RAZORPAY_WEBHOOK_SECRET=whsec_zzzzzzzzzzzzzzzzzzzzzzzz
 # -------------------------------------------------------------
 # Optional Password Reset Mailer (or use CLI: esc auth reset-password)
 # -------------------------------------------------------------
-RESEND_API_KEY=re_xxxxxxxxxxxxxx
-RESEND_FROM=Esc <noreply@app.example.com>
+ESC_AUTH_RESET_WEBHOOK_URL=https://mailer.example.com/reset
 
 # -------------------------------------------------------------
 # Strict API Key Security
@@ -76,7 +75,7 @@ docker compose up -d --build
 ```
 
 ### Account Recovery & Password Reset
-- Web users can request a 15-minute reset link on `/forgot-password` (sent via `RESEND_API_KEY` or `ESC_AUTH_RESET_WEBHOOK_URL`) and complete recovery at `/reset-password?token=...`.
+- Web users can request a 15-minute reset link on `/forgot-password` (sent through `ESC_AUTH_RESET_WEBHOOK_URL`) and complete recovery at `/reset-password?token=...`.
 - Self-hosted operators without an email provider can issue a one-time reset token or set a new password directly via CLI:
 ```bash
 esc auth reset-password user@example.com
@@ -92,7 +91,7 @@ Esc keeps billing simple with **3 Razorpay INR plans**:
 | Plan | INR | Monthly Quota | Key Features |
 | :--- | :--- | :--- | :--- |
 | **Free** | **₹0** | 1,000 ops | Local indexing, 3D graph, AST parsing, community MCP gateway |
-| **Standard** | **₹49 / mo** | **25,000 ops** | Real-time watcher (<50ms), decision flowcharts, Razorpay UPI, QR, Cards & NetBanking |
+| **Standard** | **₹49 / mo** | **25,000 ops** | Live watcher, decision flowcharts, Razorpay UPI, QR, Cards & NetBanking |
 | **Pro** | **₹149 / mo** | **100,000 ops** | Cross-repo workspaces, PR blast-radius checks & multi-device sync |
 
 ### Managing Subscriptions via CLI:
@@ -131,7 +130,7 @@ esc watch enable --scope .
 # Reconcile source fingerprints and verify revision
 esc watch reconcile --scope .
 
-# Start live incremental file watcher (<50ms hot-sync)
+# Start live incremental file watcher
 esc watch
 ```
 

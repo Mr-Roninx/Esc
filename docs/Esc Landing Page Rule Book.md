@@ -109,9 +109,9 @@ The hero has **3 seconds** to land. Treat it like a trailer, not a brochure.
 
 ### Hero Proof Strip (four numbers, mono font)
 
-| `<50ms` | `<10ms` | `100%` | `₹49` |
+| `On save` | `1,000+ files` | `100%` | `₹49` |
 | :-- | :-- | :-- | :-- |
-| sync on every save | blast radius query | runs locally | to start |
+| the map updates | tested project size | runs locally | to start |
 
 ### Hero Rules
 
@@ -163,7 +163,7 @@ Use **four large, interactive blocks**, not a boring icon grid. Each one has a m
 4. **Universal AI Plug**
    - Demo: logos or names of Claude Desktop, Cursor, VS Code, Terminal connect with a single click animation. Copy: "One click. Your assistants get the memory."
 
-A fifth, smaller strip follows: **"Always in sync, under 50ms."** Show a live-feeling counter ticking `23ms`, `31ms`, `18ms`.
+A fifth, smaller strip follows: **"Always in sync."** Show a file being saved and the map updating. Do not promise a time.
 
 ### Section 5: See It in Action (Hype Demo)
 
@@ -227,7 +227,7 @@ A fifth, smaller strip follows: **"Always in sync, under 50ms."** Show a live-fe
 1. **Short sentences. Active voice. No filler.** If a sentence works without an adjective, remove the adjective.
 2. **Lead with the pain, then the relief.** Never lead with the technology.
 3. **Talk to one developer.** Use "you." Never "users" or "teams" in headlines.
-4. **Specific beats vague.** "Under 50ms" beats "blazing fast." "Checkout crashes on Thursday" beats "production issues."
+4. **Specific beats vague.** "Checkout crashes on Thursday" beats "production issues."
 5. **Banned words:** *revolutionary, seamless, cutting-edge, game-changing, leverage, synergy, unlock, supercharge, next-generation, empower.*
 6. **Headlines max 10 words.** Subheads max 20. Paragraphs max 3 lines on mobile.
 7. **Every section opens with a mono-font label** (e.g., `01 / THE PROBLEM`) to create a sense of progression.
@@ -306,7 +306,7 @@ Hype comes from **momentum, specificity, and scarcity**, not from exclamation ma
 
 Esc's credibility is its brand. The page must never overpromise.
 
-1. **Use only facts from the product document:** sub-50ms hot sync, sub-10ms queries, 50,000+ symbols and 10,000+ files, under 15MB memory, 100% local, MCP bridge, and the tier prices.
+1. **Use only facts from the product document:** updates on save, tested on 1,000 files, 100% local, MCP bridge, and the tier prices.
 2. **Label demos as illustrative.** A small caption such as *"Sample output"* under any mock terminal or diagram.
 3. **No invented testimonials, user counts, or company logos.**
 4. **Pricing consistency check (resolve before launch):** the source lists **Launch Special (₹49/month)** and **Pro Developer ($29/month)** with the **same 25,000 ops quota**. Clarify the difference on the page (e.g., Pro includes extended API token integrations) so visitors don't feel confused.

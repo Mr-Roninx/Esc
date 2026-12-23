@@ -71,7 +71,7 @@ export const BILLING_PLANS: Record<SubscriptionTier, BillingPlan> = {
     badge: 'POPULAR',
     razorpayPlanId: 'plan_esc_standard_49',
     features: [
-      'Single workspace real-time watcher (<50ms)',
+      'Live map updates as you save, for one workspace',
       '25,000 monthly operational compute credits',
       'Full control-flow logic tree extraction',
       'Instant Razorpay UPI, QR, Cards & NetBanking checkout',

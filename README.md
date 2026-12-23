@@ -9,7 +9,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Node.js-%3E%3D20-10B981?style=for-the-badge&logo=node.js&logoColor=white" alt="Node.js 20+" />
-    <img src="https://img.shields.io/badge/Sync-%3C50ms%20Hot%20AST-06B6D4?style=for-the-badge&logo=lightning&logoColor=white" alt="Sub-50ms Sync" />
+    <img src="https://img.shields.io/badge/Sync-On%20Save-06B6D4?style=for-the-badge&logo=lightning&logoColor=white" alt="Updates on save" />
     <img src="https://img.shields.io/badge/MCP-41%20Tools%20%7C%204%20Prompts-3B82F6?style=for-the-badge&logo=anthropic&logoColor=white" alt="41 MCP Tools" />
     <img src="https://img.shields.io/badge/CLI-46%20Commands%20%7C%205%20Gates-8B5CF6?style=for-the-badge&logo=gnubash&logoColor=white" alt="46 CLI Commands" />
   </p>
@@ -37,7 +37,7 @@
 ---
 
 > [!NOTE]
-> **Plain-English Summary:** Every app lives across three places — **UI Screens**, **Server Routes & Rules**, and **Database Tables**. When you change a field or button, Esc traces every cross-layer connection in **&lt; 50 ms** inside `.esc/database.sqlite` with **zero cloud source-code uploads** and **zero LLM token spend** to read structure.
+> **Plain-English Summary:** Every app lives across three places — **UI Screens**, **Server Routes & Rules**, and **Database Tables**. When you change a field or button, Esc traces every cross-layer connection inside `.esc/database.sqlite` with **zero cloud source-code uploads** and **zero LLM token spend** to read structure.
 
 ---
 
@@ -50,7 +50,7 @@
 | **Silent breaking changes** | Rename one DB column and break a checkout button days later | Run `esc blast "<symbol>"` to see every affected screen, route &amp; table upfront |
 | **AI agents forget context** | Paste dozens of huge files into every new AI prompt | AI pulls exact, token-budgeted cards via MCP (`esc_context`, `esc_brief`) |
 | **Parallel agents collide** | Two AI assistants overwrite the same file simultaneously | TTL file locks &amp; fenced task leases coordinate agents cleanly (`esc job`, `esc_acquire_lease`) |
-| **Slow full-repo indexing** | Re-index entire repositories after small single-file saves | Incremental AST delta updates changed files in **&lt; 50 ms** (`esc watch`) |
+| **Slow full-repo indexing** | Re-index entire repositories after small single-file saves | Re-reads only the files you changed (`esc watch`). Measured: about 3 seconds on 290 files, 8 seconds on 1,000 |
 | **Access &amp; quota control** | Flat all-or-nothing scripts with no role or tier boundaries | **5-layer CLI gate engine** enforces RBAC roles, plan tiers &amp; weighted credit budgets |
 | **Source-code privacy** | Upload proprietary repos to third-party hosted SaaS indexers | Runs **100% locally** on SQLite WAL + atomic revision ledger inside `.esc/` |
 
@@ -99,7 +99,7 @@ flowchart TD
 sequenceDiagram
     autonumber
     actor Dev as 👨‍💻 Developer
-    participant Watch as ⚡ Watcher (<50ms)
+    participant Watch as ⚡ Watcher
     participant Graph as 🧠 SQLite 3D Graph
     actor Cursor as 🤖 Agent A (Cursor)
     actor Claude as 🤖 Agent B (Claude)
@@ -210,7 +210,7 @@ node packages/cli/dist/index.mjs sync
 node packages/cli/dist/index.mjs blast "PaymentCard"
 node packages/cli/dist/index.mjs trace "CheckoutButton"
 
-# 5. Start real-time sub-50ms watcher or interactive shell
+# 5. Start the live watcher or interactive shell
 npm run watch:enable
 npm run watch:reconcile
 npm run watch
@@ -334,7 +334,7 @@ Esc serves a hardened **dark-obsidian web application** via `esc serve` (`http:/
 | **`/payment`** | **Plans &amp; Payment** | Live INR plans (`Free`, `Standard`, `Pro`) and Razorpay checkout |
 | **`/usage`** | **Usage &amp; Account** | Actions left this month, recent activity, CLI/MCP key generator, and password change |
 | **`/signin` · `/signup`** | **Account Authentication** | `scrypt` password hashing, opaque `esc_sess_` tokens, brute-force lockout (`429 Retry-After: 900`), and scoped account isolation |
-| **`/forgot-password` · `/reset-password`** | **Self-Service Recovery** | Non-enumerating reset requests, SHA-256 hashed 15-minute single-use `esc_rst_` tokens, Resend/HTTPS webhook delivery, and automatic revocation of prior sessions |
+| **`/forgot-password` · `/reset-password`** | **Self-Service Recovery** | Non-enumerating reset requests, SHA-256 hashed 15-minute single-use `esc_rst_` tokens, HTTPS webhook delivery, and automatic revocation of prior sessions |
 
 #### Plans in the command line
 
@@ -351,12 +351,12 @@ Release builds check plans with the website set in `ESC_ACCOUNT_URL` at build ti
 | Plan | Monthly Price | Monthly Quota | What You Unlock |
 | :--- | :--- | :--- | :--- |
 | **Free** | **`₹0`** | `1,000 ops / mo` | Local indexing, 3D spatial graph, `sync`, `blast`, `trace`, CLI &amp; stdio MCP |
-| **Standard** (`POPULAR`) | **`₹49 / mo`** | `25,000 ops / mo` | Everything in Free + sub-50ms watcher (`esc watch`), control-flow trees (`esc flow`), Razorpay UPI / QR / Cards / NetBanking |
+| **Standard** (`POPULAR`) | **`₹49 / mo`** | `25,000 ops / mo` | Everything in Free + live watcher (`esc watch`), control-flow trees (`esc flow`), Razorpay UPI / QR / Cards / NetBanking |
 | **Pro** (`PRO`) | **`₹149 / mo`** | `100,000 ops / mo` | Everything in Standard + cross-repo `export`, `drift` &amp; `incident` correlation, full `quality` scorecard, and multi-device sync |
 
 ### 🔑 Password Reset Delivery Options
 
-- **Automated Email (Web):** Configure `RESEND_API_KEY` + `RESEND_FROM` (or HTTPS `ESC_AUTH_RESET_WEBHOOK_URL`) in `.env`. Raw tokens are **never** leaked over HTTP responses.
+- **Automated Email (Web):** Set `ESC_AUTH_RESET_WEBHOOK_URL` to an HTTPS address that sends the email. Raw tokens are **never** leaked over HTTP responses.
 - **Offline / Self-Hosted CLI Recovery (Admin):**
   ```bash
   # Generate a 15-minute one-time reset link & token
@@ -420,7 +420,7 @@ npm run doctor      # Verifies SQLite WAL integrity, schema v4, ledger & graph e
 
 | Document | Focus |
 | :--- | :--- |
-| **[REALTIME_USER_GUIDE.md](REALTIME_USER_GUIDE.md)** | Live sub-50ms watcher workflow, `blast`/`trace`, and agent coordination |
+| **[REALTIME_USER_GUIDE.md](REALTIME_USER_GUIDE.md)** | Live watcher workflow, `blast`/`trace`, and agent coordination |
 | **[PRODUCTION_RUNBOOK.md](PRODUCTION_RUNBOOK.md)** | `.env` configuration, Docker Compose + Caddy hosting, backups, and Razorpay webhooks |
 | **[OPERATIONS.md](OPERATIONS.md)** | Security boundaries, RBAC roles, OIDC JWT verification, rate limiting, and release checklist |
 | **[AGENTS.md](AGENTS.md)** &amp; **[CLAUDE.md](CLAUDE.md)** | Autonomous AI marker conventions and workspace integration rules |

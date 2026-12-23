@@ -1,6 +1,5 @@
-import * as fs from 'fs'
 import * as path from 'path'
-import { loadConfig, saveConfig, Config } from '../config'
+import { loadConfig, saveConfig, Config, requireProject } from '../config'
 
 const ALLOWED_KEYS: Array<keyof Pick<Config, 'projectId' | 'noLlm' | 'requireApiKey' | 'concurrency'>> = [
   'projectId',
@@ -29,10 +28,7 @@ export async function cmdConfig(
   const root = options.projectRoot ? path.resolve(options.projectRoot) : process.cwd()
   const sub = args[0] || 'show'
 
-  if (!fs.existsSync(path.join(root, '.esc', 'config.json')) && sub !== 'set') {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  if (sub !== 'set') requireProject(root)
 
   const config = loadConfig({}, root)
 

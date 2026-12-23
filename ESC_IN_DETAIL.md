@@ -64,9 +64,9 @@ Esc includes a built-in Model Context Protocol (MCP) bridge. In one click, you c
 
 Your AI assistants automatically gain access to Esc's living memory without you needing to copy-paste thousands of lines of context.
 
-### 5. Always in Sync (< 50ms)
+### 5. Always in Sync
 *Instant updates while you type.*  
-Esc does not require slow cloud re-indexing or manual scans. The moment you save a file, Esc's local watcher updates its memory in less than 50 milliseconds.
+Esc does not require slow cloud re-indexing or manual scans. The moment you save a file, Esc's local watcher starts updating its memory. It re-reads only what changed, which takes a few seconds and longer on bigger projects.
 
 ---
 
@@ -92,7 +92,7 @@ For engineers and technical leads who want to understand the engine:
 |     Prisma / SQL Models, DB Columns, Migration Ledgers, External Storage          |
 +-----------------------------------------------------------------------------------+
 |                                  ESC CORE DAEMON                                  |
-|  - Incremental AST Engine (<50ms hot-sync)                                        |
+|  - Incremental AST Engine (re-reads only changed files)                           |
 |  - Distributed Lock & Fencing Coordinator (TTL lease management)                  |
 |  - Local SQLite Fact Database & Append-Only Ledger (`.esc/`)                      |
 |  - MCP Server (Model Context Protocol for Cursor & Claude)                        |
@@ -103,7 +103,7 @@ For engineers and technical leads who want to understand the engine:
 ### Key Engineering Invariants:
 - **Offline & Private**: Esc runs 100% locally on your machine. Your source code and facts never leave your environment.
 - **Deterministic Equivalence**: An incremental scan produces the exact same knowledge graph as a full clean scan (`Scan(All) ≡ Incremental(Edits)`).
-- **Sub-10ms Query Latency**: Even in codebases with 50,000+ symbols and 10,000+ files, dependency and blast radius queries return in under 10 milliseconds.
+- **Quick Answers**: On a project with 1,000 files, a "what breaks?" question took about half a second and a search about one second.
 - **Memory Bounded**: Steady-state heap memory overhead remains below 15MB across thousands of sync cycles.
 
 ---
@@ -116,7 +116,7 @@ Esc provides an intuitive, deterministic CLI interface:
 | :--- | :--- |
 | `esc init` | Initializes Esc in your repository, creating `.esc/` configuration and agent guidelines. |
 | `esc sync` | Runs a structural sync across all files, updating the living memory graph. |
-| `esc watch` | Starts the high-speed background daemon that updates memory on every file save (<50ms). |
+| `esc watch` | Starts the background daemon that updates memory on every file save. |
 | `esc blast "<symbol>"` | Computes the cross-plane impact of changing a symbol (e.g., `esc blast "PaymentCard"`). |
 | `esc trace "<symbol>"` | Traces the 3-plane path from UI button to database model. |
 | `esc serve [--port 3100]` | Launches the local visual workbench and WebSocket bridge. |

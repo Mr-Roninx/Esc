@@ -1,6 +1,5 @@
-import * as fs from 'fs'
-import * as path from 'path'
 import { JsonlStore, CrossStackImpactAnalyzer, ImpactClass } from '@esc/dictionary'
+import { requireProject } from '../config'
 
 export interface ImpactOptions {
   class?: ImpactClass
@@ -11,10 +10,7 @@ export interface ImpactOptions {
 export function cmdImpact(target: string, options: ImpactOptions = {}): void {
   const projectRoot = process.cwd()
 
-  if (!fs.existsSync(path.join(projectRoot, '.esc', 'config.json'))) {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  requireProject(projectRoot)
 
   const store = new JsonlStore(projectRoot)
   let normalizedTarget = target

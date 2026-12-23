@@ -9,7 +9,7 @@ const COMMON = new Set(
   find for from get give goes had has have how i if in into is it its just let like make me my need no not of off on once one or our
   out over please put same she should show so some such than that the their them then there these they this those to
   too under until up us use used uses using very want was way we were what when where which while who why will with
-  without would you your add change fix update`.split(/\s+/)
+  without would you your another other thing something anything everything someone because whether add change fix update`.split(/\s+/)
 )
 
 /** Reduces a word to a common form, so "hashed", "hashes" and "hashing" all match "hash". */

@@ -8,7 +8,7 @@ This project uses Esc for deterministic knowledge management and codebase unders
 
 - `esc init` - Initialize Esc in this project
 - `esc sync` - Sync the project and update the 3D knowledge graph
-- `esc watch` - Real-time incremental daemon watching file changes (<50ms)
+- `esc watch` - Real-time incremental daemon watching file changes
 - `esc blast <target>` - Compute cross-plane semantic blast radius of an AST symbol
 - `esc serve [--port]` - Start local REST API daemon for live UI and WebSocket bridge
 - `esc flow [name]` - View extracted logic flowcharts and decision trees
@@ -48,7 +48,7 @@ Run `esc config` to view/update settings. Key settings include:
 1. `esc init --yes` - Initialize Esc (creates `.esc/` config, AGENTS.md, CLAUDE.md)
 2. `npm run watch:enable` - Enable hybrid watcher service
 3. `npm run watch:reconcile` - Reconcile source fingerprints and verify revision
-4. `npm run watch` - Start live incremental file watcher (<50ms AST hot-sync)
+4. `npm run watch` - Start live incremental file watcher (updates the map on save)
 5. `npm run serve` - Start 3D visual graph dashboard at http://localhost:3100
 6. `esc blast "<target>"` - Compute 3-plane semantic blast radius before editing
 7. `esc context` - Generate token-budgeted context cards for AI prompts

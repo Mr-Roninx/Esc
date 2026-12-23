@@ -1,14 +1,10 @@
-import * as fs from 'fs'
-import * as path from 'path'
 import { JsonlStore, Verifier, RulesChecker } from '@esc/dictionary'
+import { requireProject } from '../config'
 
 export function cmdVerify(): void {
   const projectRoot = process.cwd()
 
-  if (!fs.existsSync(path.join(projectRoot, '.esc', 'config.json'))) {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  requireProject(projectRoot)
 
   const verifier = new Verifier(projectRoot)
   const verifierViolations = verifier.verify()

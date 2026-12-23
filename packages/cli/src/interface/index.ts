@@ -122,7 +122,7 @@ export function createDefaultDispatcher(): CliDispatcher {
   d.register({
     name: 'watch',
     category: 'realtime',
-    summary: 'Real-time daemon watching file changes & hot-reindexing (<50ms)',
+    summary: 'Real-time daemon watching file changes and updating the map',
     usage: 'esc watch [enable|disable|status|reconcile] [--scope <dir>]',
     options: [
       {

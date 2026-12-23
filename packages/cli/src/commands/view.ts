@@ -1,6 +1,5 @@
-import * as fs from 'fs'
-import * as path from 'path'
 import { JsonlStore, ViewRenderer, CORE_VIEWS, EXTENDED_VIEWS, ALL_VIEWS } from '@esc/dictionary'
+import { requireProject } from '../config'
 
 interface ViewOptions {
   level?: number
@@ -11,10 +10,7 @@ interface ViewOptions {
 export function cmdView(kind: string, options: ViewOptions): void {
   const projectRoot = process.cwd()
 
-  if (!fs.existsSync(path.join(projectRoot, '.esc', 'config.json'))) {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  requireProject(projectRoot)
 
   if (!ALL_VIEWS.includes(kind as any)) {
     console.error(`Unknown view kind: ${kind}`)

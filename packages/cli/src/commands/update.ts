@@ -1,7 +1,5 @@
-import * as fs from 'fs'
-import * as path from 'path'
 import { Pipeline } from '@esc/dictionary'
-import { loadConfig } from '../config'
+import { loadConfig, requireProject } from '../config'
 import { workspacePath } from '../workspace-boundary'
 import {
   commitProjectRevision,
@@ -18,10 +16,7 @@ interface UpdateOptions {
 export async function cmdUpdate(options: UpdateOptions = {}): Promise<void> {
   const projectRoot = process.cwd()
 
-  if (!fs.existsSync(path.join(projectRoot, '.esc', 'config.json'))) {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  requireProject(projectRoot)
 
   const config = loadConfig({}, projectRoot)
   const noLlm = options['no-llm'] ?? Boolean(config.noLlm)

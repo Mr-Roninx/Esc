@@ -77,3 +77,10 @@ export function saveConfig(
   atomicWritePrivateFile(configFile, JSON.stringify(validated, null, 2));
   return validated;
 }
+
+/** Stops a command that needs a project map. `esc init` and `esc sync` both set one up. */
+export function requireProject(projectRoot: string): void {
+  if (['config.json', 'HEAD'].some((file) => fs.existsSync(path.join(projectRoot, '.esc', file)))) return;
+  console.error('Esc is not initialized in this project. Run `esc init` first.');
+  process.exit(1);
+}

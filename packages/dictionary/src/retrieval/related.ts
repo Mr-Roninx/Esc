@@ -78,6 +78,24 @@ exit quit stop terminate
 repository repo git vcs commit
 translate language locale i18n
 date time clock timestamp
+phone mobile device handset tablet
+computer machine host workstation
+emulator simulator virtual
+analytics telemetry statistics stats metrics usage tracking
+process subprocess spawn program executable run
+image picture photo screenshot
+size large big bytes length
+feature flag toggle experimental option
+plugin extension addon
+clean delete clear
+template scaffold boilerplate
+device connected attached plugged discovery
+editor ide
+website site web browser
+network connection socket
+certificate sign signing codesign
+readable human pretty format
+persistent persist state preference
 email mail message
 `
 

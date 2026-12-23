@@ -42,7 +42,7 @@ export interface PasswordResetRecord {
   used: boolean;
 }
 
-export type ResetDeliveryMode = 'resend' | 'webhook' | 'none';
+export type ResetDeliveryMode = 'webhook' | 'none';
 
 export interface AuthenticatedAccountSession {
   user: PublicUser;
@@ -339,7 +339,6 @@ function revokeAllUserSessions(
 }
 
 export function getResetDeliveryMode(): ResetDeliveryMode {
-  if (process.env.RESEND_API_KEY?.trim()) return 'resend';
   if (process.env.ESC_AUTH_RESET_WEBHOOK_URL?.trim()) return 'webhook';
   return 'none';
 }
@@ -347,7 +346,6 @@ export function getResetDeliveryMode(): ResetDeliveryMode {
 function postJsonRequest(
   targetUrl: string,
   payload: unknown,
-  headers: Record<string, string> = {},
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let parsed: URL;
@@ -377,7 +375,6 @@ function postJsonRequest(
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(body),
-          ...headers,
         },
       },
       (res) => {
@@ -432,23 +429,6 @@ async function deliverResetNotification(
   resetUrl: string,
   expiresAt: string,
 ): Promise<boolean> {
-  const resendKey = process.env.RESEND_API_KEY?.trim();
-  if (resendKey) {
-    const from = process.env.RESEND_FROM?.trim() || 'Esc <onboarding@resend.dev>';
-    const endpoint = process.env.RESEND_API_URL?.trim() || 'https://api.resend.com/emails';
-    await postJsonRequest(
-      endpoint,
-      {
-        from,
-        to: [user.email],
-        subject: 'Reset your Esc account password',
-        text: `Hi ${user.name},\n\nReset your Esc password using this one-time link (expires at ${expiresAt}):\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
-      },
-      { Authorization: `Bearer ${resendKey}` },
-    );
-    return true;
-  }
-
   const webhookUrl = process.env.ESC_AUTH_RESET_WEBHOOK_URL?.trim();
   if (webhookUrl) {
     await postJsonRequest(webhookUrl, {

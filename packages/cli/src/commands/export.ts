@@ -1,6 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { JsonlStore } from '@esc/dictionary'
+import { requireProject } from '../config'
 
 export interface ExportOptions {
   format?: 'json' | 'markdown'
@@ -10,10 +11,7 @@ export interface ExportOptions {
 export function cmdExport(options: ExportOptions = {}): void {
   const projectRoot = process.cwd()
 
-  if (!fs.existsSync(path.join(projectRoot, '.esc', 'config.json'))) {
-    console.error('Esc is not initialized in this project. Run `esc init` first.')
-    process.exit(1)
-  }
+  requireProject(projectRoot)
 
   const store = new JsonlStore(projectRoot)
   const format = options.format ?? 'markdown'
