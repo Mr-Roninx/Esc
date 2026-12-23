@@ -92,3 +92,18 @@
 - Why: Wrong filters were ignored, and a server that failed to start was still recorded as running.
 - Verified: All eight tests failed before and pass after. See the task report for the full run.
 - Not done / risks: `esc serve --daemon` now returns once the server is up, not at once. Rollback: revert the change.
+
+## 2026-12-23 | Accounts can be kept in Postgres (Neon)
+- Request: Free hosting on Render with a Neon database.
+- Changed: New `packages/cli/src/auth/account-store.ts`; `commands/serve.ts` loads accounts from Postgres before a request and saves changes before answering. New dependency `pg`. Settings `ESC_ACCOUNT_STORE` and `DATABASE_URL` in `.env.example` and `render.yaml`. `OPERATIONS.md`, `PRODUCTION_RUNBOOK.md`; tests in `tests/regressions/account-store.test.ts`.
+- Why: Render's free servers lose their disk on every restart, and all accounts with it. `DATABASE_URL` alone is ignored, because Esc also runs inside projects that have their own.
+- Verified: 15 tests against a local Postgres 17 (lost connection, refused save, two servers, repeated payment), the built server force-killed and restarted on an empty folder, and the Docker image. Build, typecheck, lint and 23/23 browser checks pass. Vitest: 526 passed, 1 skipped, 1 speed limit failed under load and passed 3/3 alone.
+- Neon: `neon.ts`, `@neon/config` and `@neon/env` added by `neon init`; `neon deploy` run. On a temporary Neon branch, since deleted: sign-up, a second server, 8 sign-ups on two servers at once (4 saved, 4 told to retry, all as reported), forced stop and sign-in on an empty folder.
+- Not done / risks: Not live yet. The Neon project is in Ohio and the Render server in Oregon, which adds a delay to each request. The Postgres tests are skipped in GitHub's checks, which have no database. Rollback: set `ESC_ACCOUNT_STORE=files`.
+
+## 2026-12-23 | Package security updates
+- Request: Fix the known package security problems.
+- Changed: `package-lock.json` only, through `npm audit fix`: cross-spawn 7.1.2, hono 4.13.28, minimatch 11.0.22, semver 6.3.2, brace-expansion 5.1.6.
+- Why: One was critical and made GitHub's security check fail.
+- Verified: `npm audit --audit-level=high` passes. Build, typecheck, lint, 527 tests (1 skipped, with a local Postgres) and 23/23 browser checks pass.
+- Not done / risks: One low problem is left in esbuild 0.27.7, used by tsup 8. It concerns esbuild's development server, which this project does not use through tsup. The fix needs tsup 9. Rollback: restore the previous `package-lock.json`.

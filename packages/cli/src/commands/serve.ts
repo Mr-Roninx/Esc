@@ -44,6 +44,7 @@ import {
   revokeUserSession,
   signupUser,
 } from '../auth/users';
+import { openAccountStore } from '../auth/account-store';
 
 export interface ServeOptions {
   port?: number;
@@ -324,12 +325,33 @@ function applyCors(
   res.setHeader('Access-Control-Max-Age', '600');
 }
 
+/** Set for a request that may have changed accounts: saves them before its answer is sent. */
+const saveBeforeAnswer = new WeakMap<http.ServerResponse, () => Promise<void>>();
+
 function sendJson(
   res: http.ServerResponse,
   statusCode: number,
   data: unknown,
 ): void {
   if (res.headersSent) return;
+  const save = saveBeforeAnswer.get(res);
+  if (save) {
+    saveBeforeAnswer.delete(res);
+    save().then(
+      () => sendJson(res, statusCode, data),
+      (error: unknown) => {
+        res.removeHeader('Set-Cookie');
+        if (!(error instanceof AuthError)) {
+          logServerError('Saving accounts', String(res.getHeader('X-Request-ID') ?? 'unknown'), error);
+          sendJson(res, 500, { error: 'Internal server error' });
+          return;
+        }
+        if (error.retryAfterSeconds) res.setHeader('Retry-After', String(error.retryAfterSeconds));
+        sendJson(res, error.statusCode, { error: error.message });
+      },
+    );
+    return;
+  }
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
@@ -507,6 +529,14 @@ export function requiresAuth(
   return false;
 }
 
+/** Requests that read or change accounts, keys or plans. The health check must not wake the database. */
+function usesAccounts(pathname: string): boolean {
+  return (
+    pathname.startsWith('/mcp') ||
+    (pathname.startsWith('/api/') && pathname !== '/api/health' && pathname !== '/api/billing/plans')
+  );
+}
+
 function readLatestRevision(projectRoot: string): string {
   try {
     const headFile = workspacePath(projectRoot, '.esc/HEAD');
@@ -613,6 +643,7 @@ export async function createEscServer(
   const verifyIdentity = config.oidc
     ? createIdentityVerifier(config.oidc)
     : undefined;
+  const accountStore = await openAccountStore(projectRoot);
   const db = new DB(resolveFromRoot(projectRoot, config.databasePath));
   const ledger = new Ledger(resolveFromRoot(projectRoot, config.ledgerPath));
   const jobManager = new JobManager(db, ledger, projectRoot);
@@ -643,6 +674,7 @@ export async function createEscServer(
     !verifyIdentity
   ) {
     db.close();
+    await accountStore?.close();
     throw new Error(
       'Refusing to bind to a non-local interface without authentication. Set --token or run `esc key generate` first.',
     );
@@ -722,9 +754,6 @@ export async function createEscServer(
         : undefined;
     const bearerHeaderToken = extractBearer(req);
     const reqToken = bearerHeaderToken || sseFallbackToken || staticToken;
-    const accountSession = bearerHeaderToken
-      ? authenticateUserSession(bearerHeaderToken, projectRoot)
-      : null;
     let keyId: string | undefined;
     let role: KeyRole | undefined;
 
@@ -765,6 +794,15 @@ export async function createEscServer(
       return;
     }
 
+    let saveAccounts: (() => Promise<void>) | undefined;
+    if (accountStore && usesAccounts(pathname)) {
+      const since = await accountStore.refresh();
+      saveAccounts = () => accountStore.save(since);
+      saveBeforeAnswer.set(res, saveAccounts);
+    }
+    const accountSession = bearerHeaderToken
+      ? authenticateUserSession(bearerHeaderToken, projectRoot)
+      : null;
     const savedKeys = readKeys();
     const keys = savedKeys ?? [];
     const accountAllowedPaths = new Set([
@@ -830,6 +868,8 @@ export async function createEscServer(
             }
             if (pathname === '/api/mcp' || pathname === '/mcp' || method !== 'GET') {
               consumeQuota(keyId, 1, projectRoot, `serve:${pathname}`);
+              // The agent connection writes its own answer, so the use is saved before it starts
+              await saveAccounts?.();
             }
           }
         }
@@ -1653,6 +1693,7 @@ export async function createEscServer(
   ) => {
     // An account problem already carries its own plain message
     if (error instanceof AuthError) {
+      if (error.retryAfterSeconds) res.setHeader('Retry-After', String(error.retryAfterSeconds));
       sendJson(res, error.statusCode, { error: error.message });
       return;
     }
@@ -1703,6 +1744,7 @@ export async function createEscServer(
       const tokenParam = parsed.searchParams.get('token') || undefined;
       let role: KeyRole | undefined;
       let keyId: string | undefined;
+      await accountStore?.refresh();
       if (
         requiresAuth('/ws', 'GET', {
           token: staticToken,
@@ -1781,7 +1823,7 @@ export async function createEscServer(
       if (head.length > 0) receive(head);
     } catch (error) {
       logServerError('GET /ws', 'live connection', error);
-      failUpgrade(error instanceof KeyStoreError ? '503 Service Unavailable' : '500 Internal Server Error');
+      failUpgrade(error instanceof KeyStoreError || error instanceof AuthError ? '503 Service Unavailable' : '500 Internal Server Error');
     }
   });
 
@@ -1797,6 +1839,7 @@ export async function createEscServer(
       if (fsDebounce) clearTimeout(fsDebounce);
       try { fsWatcher?.close(); } catch {}
       db.close();
+      void accountStore?.close();
       reject(error);
     };
     const onListening = () => {
@@ -1833,16 +1876,17 @@ export async function createEscServer(
         if (fsDebounce) clearTimeout(fsDebounce);
         try { fsWatcher?.close(); } catch {}
         liveClients.closeAll();
-        if (!server.listening) {
+        const finish = async (error?: Error) => {
           db.close();
-          resolve();
-          return;
-        }
-        server.close((error) => {
-          db.close();
+          await accountStore?.close();
           if (error) reject(error);
           else resolve();
-        });
+        };
+        if (!server.listening) {
+          finish().catch(reject);
+          return;
+        }
+        server.close((error) => { finish(error).catch(reject); });
         server.closeAllConnections();
       }),
   };

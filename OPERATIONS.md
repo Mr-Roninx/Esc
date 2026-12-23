@@ -58,6 +58,22 @@ create a key with `esc api generate` for that. Set `ESC_ALLOW_SIGNUP=false` to c
 If `.esc/users.json` is damaged, sign-in and sign-up return HTTP 503 until it is restored
 from a backup; it is never replaced with an empty store.
 
+## Accounts in Postgres
+
+On a host whose disk does not last, set `ESC_ACCOUNT_STORE=postgres` and `DATABASE_URL`. Esc then
+keeps accounts, sign-ins, reset links, keys, plans, processed payments and usage history in two
+tables it creates itself, `esc_accounts` and `esc_billing_history`. The code map is not included.
+
+- `DATABASE_URL` alone does nothing, because the project Esc runs in may have its own.
+- The server does not start if the database can't be reached. If it goes away later, requests that
+  need accounts return HTTP 503 and `/api/health` keeps working. The log says `[esc accounts]`.
+- A change is confirmed only once it is saved. If two servers change accounts at the same moment,
+  one caller gets HTTP 503 and can try again.
+- An empty database takes over the accounts in `.esc`. Otherwise the database replaces them, so
+  copy `.esc` first when moving a server that already has accounts.
+- `esc auth` and `esc key` change the files in `.esc`. Run them where the server runs.
+- Test it with `ESC_TEST_DATABASE_URL` set to a local Postgres; those tests are skipped without it.
+
 ## Workspace roles and upgrade
 
 | Role | REST reads | Job writes | HTTP MCP | Keys and private billing routes |

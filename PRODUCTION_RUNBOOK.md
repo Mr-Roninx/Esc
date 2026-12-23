@@ -215,7 +215,7 @@ Esc automatically enforces:
 
 ## Turning on plan checks for the command line
 
-1. Host the server with permanent storage for `.esc`. Losing it disconnects every customer.
+1. Host the server with permanent storage for `.esc`, or keep accounts in Postgres (see `OPERATIONS.md`). Losing them disconnects every customer.
 2. Check that `https://<your-site>/api/account/plan` answers 401 without a key and does not redirect.
 3. Build the package with `ESC_ACCOUNT_URL=https://<your-site> npm run build -w esc-cli`. The build prints the address it used.
 4. Rollback: build and publish again without `ESC_ACCOUNT_URL`.

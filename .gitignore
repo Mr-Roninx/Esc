@@ -60,3 +60,4 @@ typecheck.txt
 
 .vercel
 .env*
+.neon

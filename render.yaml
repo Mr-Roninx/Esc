@@ -13,6 +13,10 @@ services:
         value: 0.0.0.0
       - key: ESC_REQUIRE_LIVE_BILLING
         value: "true"
+      - key: ESC_ACCOUNT_STORE
+        value: postgres
+      - key: DATABASE_URL
+        sync: false
       - key: ESC_API_KEY
         generateValue: true
       - key: ESC_PUBLIC_ORIGIN
