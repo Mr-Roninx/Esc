@@ -144,13 +144,13 @@ flowchart LR
 ```
 
 > [!TIP]
-> **Zero Recovery Lockouts:** Self-service billing (`billing plans`, `status`, `usage`, `history`, `subscribe`, `portal`, `topup`, `simulate`), `esc gate`, and `--dry-run` cost **`0` credits** and remain accessible even at `0` credits or `PAST_DUE` status so users can always inspect usage or settle payment.
+> **Zero Recovery Lockouts:** Self-service billing (`billing plans`, `status`, `usage`, `history`, `subscribe`, `portal`, `topup`, `simulate`), `esc gate`, and `--dry-run` on `repair` and `migrate` cost **`0` credits** and remain accessible even at `0` credits or `PAST_DUE` status so users can always inspect usage or settle payment.
 
 ### 🔐 Gate Policy, Tiers &amp; Weighted Credit Costs
 
 | Layer / Scope | Rule / Tier | Commands Covered | Credit Weight |
 | :--- | :--- | :--- | :---: |
-| **Bootstrap &amp; Inspection** | Unmetered / Open | `init`, `api`, `interactive`, `shell`, `tui`, `gate`, `billing plans` | `0` |
+| **Bootstrap &amp; Inspection** | Unmetered / Open | `init`, `api` (creating or revoking keys follows the `key` roles once a usable key exists), `interactive`, `shell`, `tui`, `gate`, `billing plans` | `0` |
 | **Self-Service Billing** | Authenticated Recovery | `billing status`, `usage`, `history`, `subscribe`, `portal`, `topup`, `simulate` | `0` |
 | **Admin-Only Controls** | Role: `admin` | `auth reset-password`, `key revoke`, `key generate --role admin`, `config set requireApiKey`, `migrate --force` | `0`–`5` |
 | **Read &amp; Analysis (`Free ₹0`)** | Role: `reader`+ · Tier: `free` | `status`, `doctor`, `verify`, `blast`, `impact`, `trace`, `view`, `diff`, `rules`, `query`, `file`, `usecase`, `context`, `brief`, `history`, `tests`, `quality --quick` | `1` |
@@ -317,7 +317,7 @@ Included at [.vscode/mcp.json](.vscode/mcp.json):
 | :--- | :--- | :--- |
 | **Context &amp; Search** | `esc_context`, `esc_brief`, `esc_lookup`, `esc_query`, `esc_file` | Token-budgeted, secret-redacted task context &amp; FTS5 search |
 | **3D Trace &amp; Impact** | `esc_trace_3d`, `esc_trace`, `esc_blast`, `esc_impact`, `esc_flow`, `esc_graph_3d`, `esc_view` | Cross-plane screen-to-table tracing, blast radius &amp; control-flow graphs |
-| **Multi-Agent Safety** | `esc_task_start`, `esc_task_note`, `esc_task_done`, `esc_acquire_lease`, `esc_release_lease`, `esc_job_create`, `esc_job_claim`, `esc_handoff` | File-lock leases, task lifecycles, DAG job coordination &amp; handoffs |
+| **Multi-Agent Safety** | `esc_task_start`, `esc_task_note`, `esc_task_done`, `esc_acquire_lease`, `esc_release_lease`, `esc_job_create`, `esc_job_claim`, `esc_handoff` | File-lock leases, task lifecycles, DAG job coordination &amp; handoffs. Pass `agentId` when several agents share a project |
 | **Quality &amp; Drift** | `esc_preflight`, `esc_test_impact`, `esc_rules_check`, `esc_drift_check`, `esc_repair`, `esc_diff`, `esc_history` | Pre-edit safety verification, test impact &amp; ledger history |
 
 ---
@@ -331,9 +331,20 @@ Esc serves a hardened **dark-obsidian web application** via `esc serve` (`http:/
 | Route | View | Capabilities |
 | :--- | :--- | :--- |
 | **`/`** | **Landing Page** | 3-plane visual overview, capabilities, 3-step install, and terms/privacy dialog |
-| **`/payment`** | **Razorpay Payment &amp; Quota Dashboard** | Live INR plans (`Free`, `Standard`, `Pro`), live Razorpay status, quota progress bar, recent billing activity feed, CLI/MCP operator key generator, and inline password update |
+| **`/payment`** | **Plans &amp; Payment** | Live INR plans (`Free`, `Standard`, `Pro`) and Razorpay checkout |
+| **`/usage`** | **Usage &amp; Account** | Actions left this month, recent activity, CLI/MCP key generator, and password change |
 | **`/signin` · `/signup`** | **Account Authentication** | `scrypt` password hashing, opaque `esc_sess_` tokens, brute-force lockout (`429 Retry-After: 900`), and scoped account isolation |
 | **`/forgot-password` · `/reset-password`** | **Self-Service Recovery** | Non-enumerating reset requests, SHA-256 hashed 15-minute single-use `esc_rst_` tokens, Resend/HTTPS webhook delivery, and automatic revocation of prior sessions |
+
+#### Plans in the command line
+
+Release builds check plans with the website set in `ESC_ACCOUNT_URL` at build time. Without it, plans are not checked.
+
+- **No account:** free commands and 1,000 actions a month, counted on your computer.
+- **With an account:** create a key on `/usage`, then run `esc api set <key>` once. It works in every project on that computer. `esc api get` shows your plan and `esc api disconnect` removes the key.
+- **What is sent:** your key, command names, how often each ran and a one-time ID. Never code, file names or project names.
+- **Offline:** your last known plan works for 7 days, then Free limits apply until you are online.
+- **Projects with their own key** (`esc api generate`) keep their own limits.
 
 ### 💰 Razorpay-Only INR Plans
 

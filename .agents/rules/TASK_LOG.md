@@ -8,3 +8,87 @@
 - Why: Eliminate cross-worker in-memory cache/queue drift, outbox handler overwrites, and scattered FE/BE helpers.
 - Verified: Targeted `pytest` suites + `web` `tsc`, `eslint`, and `vitest` (final combined run pending below).
 - Not done / risks: Legacy `question_generator.py`, `flags.ts` legacy shells, and DB table deprecations left intact pending explicit test/schema migration.
+
+## 2026-12-23 00:55 | Esc defect fixes and landing page design previews
+- Request: Fix all findings from the bug hunt; then redesign the landing page in black and lime with three designs per section on the dev site.
+- Changed: Billing webhooks/quota, accounts, API key roles, `--dry-run`, commit recovery, watcher, claims, leases, blast radius and proxy handling in `packages/cli` and `packages/dictionary`; `tests/regressions/`; docs and env examples. Added `packages/ui/src/dev/` served at `/dev/landing` in development only.
+- Why: 15 reproduced defects; the redesign needs a choice before the live page changes.
+- Verified: See the task report for exact commands and results.
+- Not done / risks: No live Razorpay or Render test. Superseded by the entry below for the nav and hero.
+
+## 2026-12-23 | Landing nav and hero, Design A
+- Request: Put Design A (ripple) live and start the next section.
+- Changed: `packages/ui/src/landing/` (nav, ripple, styles, font), `App.tsx`, `LandingPage.tsx`, `index.css`, `scripts/playwright-suite.mjs` selectors. "How it works" now uses the Layers design (`landing/HowLayers.tsx`). Features now uses the enhanced switch design (`landing/FeaturesSwitch.tsx`); Install now uses the tile map design (`landing/InstallMap.tsx`). The closing section now uses the plan stairs design (`landing/PlanStairs.tsx`). The footer now uses the big links design (`landing/SiteFooter.tsx`) on every page. Sign in, sign up, password reset, payment and the new `/usage` page now use the Tiles design (`AuthPage.tsx`, `PaymentPage.tsx`, `UsagePage.tsx`, `account/`). The dev previews were removed.
+- Why: Chosen by the user.
+- Verified: See the task report.
+- Not done / risks: The Terms dialog keeps the old look, and its text says plans renew each cycle while live payments are one-time for 30 days. Live Razorpay not tested.
+
+## 2026-12-23 | Plans and usage reach the command line
+- Request: Make a paid account work in the customer's terminal; people without an account get Free limits.
+- Changed: `packages/cli/src/account/client.ts`, `file-lock.ts`, `interface/gates.ts`, `interface/dispatcher.ts`, `commands/{api,billing,gate,serve}.ts`, `billing/{quota,provider,types}.ts`, `authorization.ts`, `tsup.config.ts`; new `GET /api/account/plan` and `POST /api/account/usage`; docs; `tests/regressions/account-plans.test.ts`.
+- Why: Website keys became separate Free keys locally, and projects without a key had no limits.
+- Verified: See the task report.
+- Not done / risks: Off until a build sets `ESC_ACCOUNT_URL`. Needs permanent server storage first. Usage through `esc mcp` counts once per start, not per tool call. The Terms dialog does not mention stored command names.
+
+## 2026-12-23 | Backend, API, features and memory audit fixes
+- Request: Fix all 14 audit findings, including limiting account keys and keeping only the newest 20 map copies.
+- Changed: New `packages/cli/src/{memory,live-clients,project-status}.ts` and `packages/dictionary/src/core/{file-lock,git}.ts`; `commands/{serve,key,task,decide,handoff,sync,update,history,api}.ts`, `mcp.ts`, `authorization.ts`, `auth/users.ts`, `billing/quota.ts`; dictionary store, transaction, protocol, jobs and concurrency; removed `commands/task-utils.ts` and `cli/src/file-lock.ts` (moved). New `esc task note --as` and `esc handoff --agent`. Tests: `tests/regressions/{server-access,shared-memory}.test.ts`.
+- Why: Account keys could read the server project, damaged keys were overwritten, simultaneous saves were lost, and handoffs left out notes and decisions.
+- Verified: See the task report.
+- Not done / risks: Three older tests expected the old behaviour and were corrected (`enhancement-resilience`, `fault-injection`, `auth-endpoints`). `npm run lint` now skips the downloaded skills in `.agents/skills/`.
+
+## 2026-12-23 | Core: exact impact analysis
+- Request: Start working on the Esc core.
+- Changed: New `packages/dictionary/src/link/{usages,usage-linker}.ts` (function-level links, rebuilt on each update from `.esc/cache/usages.json`); `impact/cross-stack.ts` follows only what uses the target; `pipeline.ts`, `commands/{blast,sync}.ts`; `tests/regressions/impact-links.test.ts`. `npm run lint` skips `.agents/skills/`.
+- Why: Impact missed most real callers and counted nearly the whole map as affected.
+- Verified: Every direct link in this repo compared with TypeScript's own references; see the task report.
+- Not done / risks: Function-level links cover TypeScript and JavaScript only. Search ranking still favours small local variables.
+
+## 2026-12-23 | Core: one search for everything
+- Request: Start on search.
+- Changed: New `packages/dictionary/src/retrieval/{search,words}.ts` and `core/file-cache.ts`. `esc query`, `esc context`, `esc brief`, `esc_query`, `esc_context`, `esc_brief` and `search` all use `GraphSearch`. Sync keeps the words of each file, including comments, in `.esc/cache/words.json`. `esc brief` lists where to start instead of a card preview. Tests in `tests/regressions/search.test.ts`.
+- Why: Five searches ranked differently, none read comments, and small variables crowded out the right code.
+- Verified: 40 plain questions with known answers, before and after; see the task report.
+- Not done / risks: Search matches words, not meaning, so a question that shares no words with the code can miss it.
+
+## 2026-12-23 | Core: faster updates
+- Request: Start on the update speed.
+- Changed: New `packages/dictionary/src/store/projection.ts` writes only the database rows that differ. `pipeline.ts` remembers login checks and screens per file in `.esc/cache/screens.json`. Database getters return rows in a fixed order. Saving a revision no longer writes the map back into the store it came from. TypeScript loads only when code is read (`packages/dictionary/tsup.config.ts`). Tests in `tests/regressions/update.test.ts`.
+- Why: Every update rewrote the whole database, and dropped login checks and screens of every file that had not changed.
+- Verified: After edits, a move and a deletion, all 13 tables match a map rebuilt from nothing. One-file update, 288 files, last commit vs now, run in turns on a busy computer: middle 4805 to 3287 ms, best 3649 to 2486 ms. Build, typecheck, lint and 23/23 browser checks pass. Vitest: 482 passed, 1 skipped, 1 timed out under load (`hardening-full-flow`, passes alone).
+- Not done / risks: The first sync after upgrading reads every file once. Rollback: revert the change, then run `esc rebuild`.
+
+## 2026-12-23 | Core: exact links for Python, Go, Java, Kotlin and Dart
+- Request: Link which function or class uses which in these five languages.
+- Changed: New `packages/dictionary/src/link/code/` (one reader per language, a shared resolver and linker; results kept in `.esc/cache/code.json`). `link/usage-linker.ts` and `pipeline.ts` use it; the adapters take their functions and classes from it instead of guessing calls by name. Go methods are now stored as `Type.Method`. `parse/jvm.ts` finds Java methods with a faster pattern. Tests in `tests/regressions/code-links.test.ts`.
+- Why: Calls were matched by bare name, so methods with the same name were mixed up. The old Java pattern could take minutes.
+- Verified: Method links compared with each compiler, found / correct: Java 99.2 / 99.5 (JDK `java.net.http`), Dart 99.6 / 99.7 (Flutter tools), Kotlin 99.1 / 98.7 (Flutter Gradle plugin, 233 calls), Python 91.2 / 98.9 (pip). Java pattern: same result on 255 files. Build, typecheck, lint, 491 tests (1 skipped) and 23/23 browser checks pass.
+- Not done / risks: Go has no compiler here and was checked with hand-written cases only. Python code without type hints is linked less often. The first update after upgrading reads every file once. Rollback: revert the change, then run `esc rebuild`.
+
+## 2026-12-23 | Core: search with related words
+- Request: Build and test related words instead of adding a language model.
+- Changed: `esc_context`, `esc_brief`, `esc_query` and `search` accept `related`, a list of other words the code may use. `GraphSearch.search` counts them for half. Without them it uses a small built-in list, new `packages/dictionary/src/retrieval/related.ts`. Tests in `tests/regressions/search.test.ts`.
+- Why: Everyday questions often share no words with the code. Two local models were tried and did not clearly help.
+- Verified: 154 questions; see the task report. On 24 questions written after the list was frozen, the right file was in the top 5 for 8 before, 8 with the built-in list and 22 with related words.
+- Not done / risks: The built-in list helped little on those 24. The related words in the tests were written by hand, not by an agent in real use. Rollback: revert the change.
+
+## 2026-12-23 | Core: faster start
+- Request: Cut the startup time of every command.
+- Changed: `interface/index.ts` loads a command's code when it runs. `index.ts` loads the servers (new `library.ts`) only when Esc is imported by another program. `zod` is bundled into both packages, with its licence in `dist/zod-LICENSE.txt` (both `tsup.config.ts`). `retrieval/retriever.ts` no longer reads files it leaves out of the answer. Tests in `tests/regressions/startup.test.ts`.
+- Why: Every command, even `--version`, loaded the web server, the agent connection and the login libraries.
+- Verified: Eight commands, old and new build in turns: same output, 35 to 60% less time. Build, typecheck, lint and 23/23 browser checks pass; see the task report for tests.
+- Not done / risks: `packages/cli/dist` is now many files, which must be shipped together. `index.mjs` uses top-level await, so other programs must `import` it, not `require` it. Rollback: revert the change and rebuild.
+
+## 2026-12-23 | Sign-in lockout no longer hits the owner
+- Request: Stop five wrong passwords from locking another person out.
+- Changed: `packages/cli/src/auth/users.ts` and `commands/serve.ts` mark a browser its owner has signed in with (`esc_device` cookie, signed, 180 days, no access by itself). It gets its own count of wrong passwords. A reset link lifts the block on an email address. Signing out no longer clears cookies. `OPERATIONS.md`; tests in `tests/regressions/sign-in-lockout.test.ts`.
+- Why: Wrong passwords were counted per email address whoever typed them.
+- Verified: Tests failed before and pass after; also tried in Chrome. See the task report for the full run.
+- Not done / risks: A browser the owner has never used can still be blocked during an attack, until a reset link is used. Rollback: revert the change; the cookie is then ignored.
+
+## 2026-12-23 | Four small fixes
+- Request: Fix history filters, decision text in context, the branch of plans, and when `esc serve` records itself.
+- Changed: `history/work-history.ts` checks filters for the API (400) and `esc history` (exit 1), and holds the one list of kinds. `commands/context.ts` prints what a decision says. `plans/{submit,next}.ts` read the checked-out branch, or `unknown` outside Git. `commands/serve.ts` writes `daemon.pid` after the server has started, and `--daemon` waits for that or reports the failure. Tests in `tests/regressions/small-fixes.test.ts`.
+- Why: Wrong filters were ignored, and a server that failed to start was still recorded as running.
+- Verified: All eight tests failed before and pass after. See the task report for the full run.
+- Not done / risks: `esc serve --daemon` now returns once the server is up, not at once. Rollback: revert the change.

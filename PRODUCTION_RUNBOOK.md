@@ -46,6 +46,8 @@ ESC_DOMAIN=app.example.com
 ESC_PUBLIC_ORIGIN=https://app.example.com
 ESC_PROJECT_ID=prod-main-cluster
 ESC_REQUIRE_LIVE_BILLING=true
+ESC_TRUST_PROXY=1        # reverse proxies in front of Esc (1 = bundled Caddy)
+ESC_ALLOW_SIGNUP=true    # false closes new account sign-ups
 
 # -------------------------------------------------------------
 # Razorpay Production Payment Gateway (INR Only: Standard ₹49, Pro ₹149)
@@ -180,7 +182,7 @@ Target benchmarks:
 ## 8. Backup & Disaster Recovery Runbook
 
 ### Automatic SQLite WAL Checkpoints & Backup
-- Esc automatically checkpoints WAL pages and creates atomic backups at `.esc/database.sqlite.bak`.
+- Esc automatically checkpoints WAL pages and creates atomic backups at `.esc/database.sqlite.bak` the next time the database is opened after a change.
 - To take a manual snapshot:
   ```bash
   esc backup
@@ -210,3 +212,10 @@ Esc automatically enforces:
 - **Timing-Safe HMAC-SHA256 Webhook Verification** (`x-razorpay-signature` verified against raw request bytes)
 - **Idempotency Deduplication** (duplicate webhooks are acknowledged with status 200 without double crediting)
 - **Append-only Audit Logging** to `.esc/billing-audit.jsonl`
+
+## Turning on plan checks for the command line
+
+1. Host the server with permanent storage for `.esc`. Losing it disconnects every customer.
+2. Check that `https://<your-site>/api/account/plan` answers 401 without a key and does not redirect.
+3. Build the package with `ESC_ACCOUNT_URL=https://<your-site> npm run build -w esc-cli`. The build prints the address it used.
+4. Rollback: build and publish again without `ESC_ACCOUNT_URL`.

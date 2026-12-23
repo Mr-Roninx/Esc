@@ -42,13 +42,21 @@ deployment. API consumers that previously read graph data without credentials
 after provisioning keys must now supply a bearer token.
 
 A damaged or removed credential store does not disable authentication in a running
-provisioned daemon. Restore the store from a trusted backup or provision a new key
-through the local CLI. Keep backups of credentials access-restricted.
+provisioned daemon. If `.esc/keys.json` is damaged, nothing is written to it, and requests
+that need it return HTTP 503. Restore it from a trusted backup. To start again without the
+old keys and plans, move it out of `.esc` and create a new key through the local CLI. Keep
+backups of credentials access-restricted.
 
 Browser origins are limited to HTTP(S) loopback origins. Non-local browser origins
 are rejected, and loopback-bound instances reject non-loopback Host headers.
 Remote browser dashboards with custom domains require an explicit origin policy
 extension; they are not supported by this configuration.
+
+Accounts created through web sign-up get a key that reaches only their own plan and usage
+(`/api/account/*`). It cannot read the served workspace, use MCP or receive live updates;
+create a key with `esc api generate` for that. Set `ESC_ALLOW_SIGNUP=false` to close sign-up.
+If `.esc/users.json` is damaged, sign-in and sign-up return HTTP 503 until it is restored
+from a backup; it is never replaced with an empty store.
 
 ## Workspace roles and upgrade
 
@@ -86,15 +94,28 @@ mode retains local agent operations but cannot create administrative keys over H
 
 The default sliding-window rate limit is 120 requests per IP per minute, including
 preflight requests. Client tracking is capped at 20,000 IPs; new clients are denied
-at capacity until inactive entries expire. Forwarded IP headers are not trusted,
-so clients behind one proxy share its quota. HTTP 429 responses include a 60-second
+at capacity until inactive entries expire. Forwarded IP headers are not trusted by
+default, so clients behind one proxy share its quota. Set `ESC_TRUST_PROXY` to the
+number of reverse proxies in front of Esc to limit each visitor separately (the bundled
+Caddy setup uses 1). The address is counted from the right of `X-Forwarded-For`. Too high
+a value lets callers fake their address, so also block direct access that skips a proxy.
+HTTP 429 responses include a 60-second
 Retry-After value. Header, request, and keep-alive timeouts are 15, 30, and 5 seconds.
 These controls supplement deployment-level connection and traffic limits.
+
+Five wrong passwords for an email address block sign-in for 15 minutes on browsers that have
+not signed in to that account before. A browser that has signed in keeps its own count, so other
+people cannot lock its owner out. It is recognised by the `esc_device` cookie, which gives no
+access and ends when the password changes. On a new browser, a password reset link lifts the
+block. The website must reach the API on its own address (as `vercel.json` does), or browsers
+do not send the cookie.
 
 Each response includes a generated X-Request-ID. Completed API requests produce
 one JSON record in `.esc/audit.log`, including the same ID, status, path, caller IP,
 and duration. Tokens and query strings are omitted. Unexpected errors return a
-generic HTTP 500 message. Audit writes are best-effort; this file is not a durable,
+generic HTTP 500 message, and the server's error output records the request ID, route and
+cause. Live connections (`/ws` and `/api/events`) are limited to 50 per address and 500 in
+total; clients that stop answering are dropped. Audit writes are best-effort; this file is not a durable,
 tamper-resistant compliance sink. Operators must configure retention, monitor disk
 space, and restrict access. Health is a liveness endpoint, not a dependency-aware
 readiness guarantee.
@@ -107,6 +128,9 @@ credentials, and database together. Store backups encrypted outside the workspac
 Test restores into a separate directory, run `esc doctor`, and reconcile source
 fingerprints before resuming service. Derived graph data can be rebuilt, but this
 does not replace ledger or credential backups.
+
+Esc keeps the newest 20 full map copies in `.esc/revisions` and deletes older ones after
+each update. History and `esc diff` do not depend on the deleted copies.
 
 ## Remaining enterprise work
 

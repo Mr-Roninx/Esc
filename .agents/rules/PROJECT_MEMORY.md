@@ -11,3 +11,8 @@
 - Use `contracts/openapi/record-service.v1.json` for the record API and the shared record contract for validation limits. The core service is authoritative in server mode.
 - The nurse app keeps an encrypted offline read copy and a separate write outbox. See `docs/offline-start.md` for the access window, cache scope and sync behaviour.
 - Use `docs/server-record-dev.md` for local setup. The dependencies and checks for each stack are in `README.md`, `services/core/README.md` and `.github/workflows/foundation.yml`.
+
+## Design
+
+- Esc landing page: black and lime, Instrument Sans, very short text. Live nav and hero use the ripple field. Tokens are in `packages/ui/src/landing/landing.css` under `.esc-ui`.
+- References: Modal, Trigger.dev, Linear and Warp home pages. Redesigns get three options on a `/dev/` page before going live.

@@ -9,6 +9,8 @@ services:
       HOST: 0.0.0.0
       PORT: 3100
       ESC_REQUIRE_LIVE_BILLING: ${ESC_REQUIRE_LIVE_BILLING:-true}
+      # Caddy below is the only proxy in front of Esc
+      ESC_TRUST_PROXY: 1
     expose:
       - '3100'
     volumes:
