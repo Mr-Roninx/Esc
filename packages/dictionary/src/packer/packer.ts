@@ -3,6 +3,7 @@ import * as path from 'path'
 import { Graph } from '../graph'
 import { DB } from '../store/db'
 import { JsonlStore } from '../store/jsonl'
+import { GraphSearch } from '../retrieval/search'
 import { SecurityAuthorizer } from '../security/authorizer'
 import { redactor } from '../llm/redactor'
 
@@ -77,33 +78,40 @@ export class Packer {
     }
   }
 
-  packTaskContext(taskGoal: string, budgetTokens: number = 500): Card {
-    const searchHits = this.db ? this.db.searchFts(taskGoal) : []
+  packTaskContext(taskGoal: string, budgetTokens: number = 500, related: string[] = []): Card {
+    const hits = this.projectRoot ? new GraphSearch(this.projectRoot).search(taskGoal, 40, related) : []
+    const found = new Set(hits.map((hit) => hit.item.id))
     const allRoutes = this.db ? this.db.getRoutes() : []
     const allModels = this.db ? this.db.getModels() : []
     const allEnv = this.db ? this.db.getEnvVars() : []
 
-    const keywords = taskGoal.toLowerCase().split(/\s+/).filter((w) => w.length > 2)
-
-    // Filter relevant routes
-    const matchedRoutes = allRoutes.filter((r) =>
-      keywords.some((k) => r.path.toLowerCase().includes(k) || r.file.toLowerCase().includes(k))
-    )
-
-    // Filter relevant models
-    const matchedModels = allModels.filter((m) =>
-      keywords.some((k) => m.name.toLowerCase().includes(k) || m.file.toLowerCase().includes(k))
-    )
-
-    // Filter relevant env vars
-    const matchedEnv = allEnv.filter((e) =>
-      keywords.some((k) => e.name.toLowerCase().includes(k))
-    )
+    const matchedRoutes = allRoutes.filter((r) => found.has(`route:${r.method}:${r.path}`))
+    const matchedModels = allModels.filter((m) => found.has(`datastore:${m.name}`))
+    const matchedEnv = allEnv.filter((e) => found.has(`config:${e.name}`))
+    const files = hits.flatMap(({ item }) => (item.kind === 'file' ? [item.path.replace(/\\/g, '/')] : [])).slice(0, 5)
+    const notes = hits.flatMap(({ item }) => (item.kind === 'decision' || item.kind === 'claim' ? [item.text] : [])).slice(0, 3)
 
     const lines: string[] = []
     lines.push(`=== ESC TASK CONTEXT: "${taskGoal}" ===`)
     lines.push(`Budget: ${budgetTokens} tokens | Precision: Micro-Level Facts`)
     lines.push('')
+
+    if (files.length > 0) {
+      lines.push('[START HERE]')
+      for (const file of files) {
+        const places = hits.flatMap(({ item }) =>
+          item.kind === 'symbol' && item.file === file ? [`${item.name}:${item.startLine}`] : []
+        )
+        lines.push(`- ${file}${places.length > 0 ? ` (${places.join(', ')})` : ''}`)
+      }
+      lines.push('')
+    }
+
+    if (notes.length > 0) {
+      lines.push('[PAST DECISIONS & NOTES]')
+      for (const note of notes) lines.push(`- ${note.slice(0, 160)}`)
+      lines.push('')
+    }
 
     if (matchedRoutes.length > 0) {
       lines.push('[MATCHED ROUTES]')
@@ -129,23 +137,9 @@ export class Packer {
       lines.push('')
     }
 
-    if (searchHits.length > 0) {
-      lines.push('[RELEVANT KNOWLEDGE HITS]')
-      for (const hit of searchHits.slice(0, 2)) {
-        lines.push(`- [${hit.type}] ${hit.title}: ${hit.content.substring(0, 100)}...`)
-      }
-      lines.push('')
-    }
-
-    const filesToTouch = new Set<string>()
-    matchedRoutes.forEach((r) => filesToTouch.add(r.file))
-    matchedModels.forEach((m) => filesToTouch.add(m.file))
-
     lines.push(`[RECOMMENDED ACTIONS & BOUNDARIES]`)
-    lines.push(`- Target Files to Touch: ${Array.from(filesToTouch).join(', ') || 'Discover from search'}`)
+    if (files.length === 0) lines.push('- No matching code found. Try other words, or run esc sync.')
     lines.push(`- Preflight Gate: Run esc_preflight before modifying schema or protected routes.`)
-    lines.push('')
-    lines.push(`(Omitted ${Math.max(0, allRoutes.length - matchedRoutes.length)} other routes outside task scope)`)
 
     const maxChars = Math.max(120, Math.floor(budgetTokens * 4))
     let content = SecurityAuthorizer.redactSecrets(

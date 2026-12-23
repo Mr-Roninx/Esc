@@ -8,8 +8,9 @@ import {
   ExtractionResult,
   CapabilityLevel,
 } from './types'
+import { codeSymbols } from '../link/code'
 import { parseDartFile } from '../parse/dart'
-import { SymbolNode, ComponentNode, PageNode, TableNode, ColumnNode, FlowNode } from '../model/node-types'
+import { ComponentNode, PageNode, TableNode, ColumnNode, FlowNode } from '../model/node-types'
 import { Edge } from '../model/edge-types'
 import { createStaticEvidence } from '../model/evidence'
 import { SecurityAuthorizer } from '../security/authorizer'
@@ -60,20 +61,10 @@ export class FlutterAdapter implements EscAdapter {
     const fileExports: NonNullable<ExtractionResult['fileExports']> = []
     const uiComponents: any[] = []
 
-    // Classes -> Symbols, Flutter Components, or Drift/Isar Tables
-    for (const cls of parsed.classes) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${cls.name}`,
-        name: cls.name,
-        symbolKind: 'class',
-        signature: cls.superClass ? `class ${cls.name} extends ${cls.superClass}` : `class ${cls.name}`,
-        file: relPath,
-        startLine: cls.line,
-        endLine: cls.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
+    nodes.push(...codeSymbols(relPath, content))
 
+    // Classes -> Flutter Components, or Drift/Isar Tables
+    for (const cls of parsed.classes) {
       if (!cls.name.startsWith('_')) {
         fileExports.push({ name: cls.name, kind: 'class', signature: cls.name })
       }
@@ -166,19 +157,7 @@ export class FlutterAdapter implements EscAdapter {
       }
     }
 
-    // Functions & methods -> Symbols
     for (const fn of parsed.functions) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${fn.className ? `${fn.className}.${fn.name}` : fn.name}`,
-        name: fn.name,
-        symbolKind: fn.className ? 'method' : 'function',
-        signature: fn.signature,
-        file: relPath,
-        startLine: fn.line,
-        endLine: fn.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
       if (!fn.className && !fn.name.startsWith('_')) {
         fileExports.push({ name: fn.name, kind: 'function', signature: fn.signature })
       }
@@ -217,18 +196,6 @@ export class FlutterAdapter implements EscAdapter {
         source: 'parsed',
       } satisfies FlowNode)
       edges.push({ from: `file:${relPath}`, to: flowId, kind: 'realizes', source: 'parsed', resolved: true, evidence: ev })
-    }
-
-    // Call edges for cross-file symbol resolution
-    for (const callee of parsed.calls) {
-      edges.push({
-        from: `file:${relPath}`,
-        to: `symbol:${callee}`,
-        kind: 'calls',
-        source: 'parsed',
-        resolved: false,
-        evidence: ev,
-      })
     }
 
     return {

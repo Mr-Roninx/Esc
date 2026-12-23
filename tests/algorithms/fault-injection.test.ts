@@ -19,24 +19,22 @@ describe('Algorithm 4: Fault Injection & Chaos Testing', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
-  it('chaos: zero-byte, partial JSON, and non-array keys.json automatically self-heals', () => {
+  it('chaos: zero-byte, partial JSON, and non-array keys.json is refused and never overwritten', () => {
     const keysFile = path.join(tmpDir, '.esc', 'keys.json')
 
     // Scenario A: Truncated JSON
     fs.writeFileSync(keysFile, '{"id": "broken",', 'utf-8')
-    let loaded = loadKeys(tmpDir)
-    expect(loaded).toEqual([])
-    expect(fs.existsSync(`${keysFile}.bak`)).toBe(true)
+    expect(() => loadKeys(tmpDir)).toThrow(/is damaged/)
+    expect(() => generateKey('new', undefined, tmpDir)).toThrow(/is damaged/)
+    expect(fs.readFileSync(keysFile, 'utf-8')).toBe('{"id": "broken",')
 
     // Scenario B: Valid JSON object but not an array
     fs.writeFileSync(keysFile, JSON.stringify({ notAnArray: true }), 'utf-8')
-    loaded = loadKeys(tmpDir)
-    expect(loaded).toEqual([])
+    expect(() => loadKeys(tmpDir)).toThrow(/is damaged/)
 
     // Scenario C: Completely empty file
     fs.writeFileSync(keysFile, '   \n  ', 'utf-8')
-    loaded = loadKeys(tmpDir)
-    expect(loaded).toEqual([])
+    expect(() => loadKeys(tmpDir)).toThrow(/is damaged/)
   })
 
   it('chaos: rate limiter sliding window bursts accurately drop excess requests with 429', () => {

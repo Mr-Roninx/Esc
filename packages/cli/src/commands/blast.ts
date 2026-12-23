@@ -1,5 +1,5 @@
 import { loadConfig, Config } from '../config'
-import { DB, JsonlStore, CrossStackImpactAnalyzer } from '@esc/dictionary'
+import { DB, JsonlStore, CrossStackImpactAnalyzer, type FileNode, type SymbolNode } from '@esc/dictionary'
 import { renderCrossPlaneDiagram } from '../interface/visualizer'
 
 export interface BlastRadiusResult {
@@ -8,23 +8,51 @@ export interface BlastRadiusResult {
   impactedApi: any[]
   impactedBackend: any[]
   totalImpactCount: number
+  /** How many of them use the target itself. */
+  directCount?: number
+  /** The names declared in the target, when it is a file. */
+  contains?: string[]
   mermaid: string
   crossStackReport?: any
+}
+
+/**
+ * Finds the node a query refers to: an exact id, name or path first, then the last part of an id
+ * or path (`User` in `symbol:src/user.ts#User`), then any substring. Ties keep graph order.
+ */
+export function findBestMatch<T>(
+  items: readonly T[],
+  query: string,
+  fieldsOf: (item: T) => Array<string | undefined>
+): T | undefined {
+  const q = query.toLowerCase()
+  let best: T | undefined
+  let bestRank = Infinity
+  for (const item of items) {
+    for (const field of fieldsOf(item)) {
+      if (!field) continue
+      const value = field.toLowerCase()
+      if (!value.includes(q)) continue
+      const rank =
+        field === query ? 0 : value === q ? 1 : /[#/:]$/.test(value.slice(0, -q.length)) && value.endsWith(q) ? 2 : 3
+      if (rank < bestRank) {
+        best = item
+        bestRank = rank
+      }
+    }
+    if (bestRank === 0) break
+  }
+  return best
 }
 
 export function computeBlastRadius(query: string, db: DB, projectRoot: string = process.cwd()): BlastRadiusResult | null {
   const store = new JsonlStore(projectRoot)
   const canonicalEdges = store.getEdges()
-  const q = query.toLowerCase()
 
   // First, if canonical store has edges, attempt fullstack CrossStackImpactAnalyzer traversal
   if (canonicalEdges.length > 0) {
     const nodes = store.getNodes()
-    let matchedNode = nodes.find(
-      (n: any) =>
-        (n.id && n.id.toLowerCase().includes(q)) ||
-        (n.path && n.path.toLowerCase().includes(q))
-    )
+    let matchedNode = findBestMatch(nodes, query, (n: any) => [n.id, n.path])
 
     if (!matchedNode) {
       matchedNode =
@@ -36,23 +64,11 @@ export function computeBlastRadius(query: string, db: DB, projectRoot: string = 
 
     if (matchedNode) {
       const analyzer = new CrossStackImpactAnalyzer(store)
-      const seedIds = new Set<string>([matchedNode.id])
-      const nodeFile = (matchedNode as { file?: string }).file
-      if (nodeFile) {
-        const fileNodeId = nodeFile.startsWith('file:') ? nodeFile : `file:${nodeFile}`
-        if (store.getNode(fileNodeId)) {
-          seedIds.add(fileNodeId)
-        }
-      }
-      if (matchedNode.kind === 'symbol' && (matchedNode as { name?: string }).name) {
-        seedIds.add(`symbol:${(matchedNode as { name?: string }).name}`)
-      }
-
-      const reports = Array.from(seedIds).map((id) => analyzer.analyze(id, { maxDepth: 3 }))
-      const report = reports[0]
+      const report = analyzer.analyze(matchedNode.id, { maxDepth: 3 })
 
       const classifyNodePlane = (id: string, kind: string): 0 | 1 | 2 => {
-        const lowerId = id.toLowerCase()
+        // A symbol belongs to the plane of the file it is in: drop the #name part
+        const lowerId = id.toLowerCase().split('#')[0]
         if (
           kind === 'route' ||
           kind === 'contract' ||
@@ -101,22 +117,16 @@ export function computeBlastRadius(query: string, db: DB, projectRoot: string = 
         }
       }
 
-      for (const rpt of reports) {
-        for (const item of rpt.itemsByClass.contract || []) {
-          pushToPlane(item, 1)
-        }
-        for (const item of rpt.itemsByClass.data || []) {
-          pushToPlane(item, 2)
-        }
-        for (const [cls, items] of Object.entries(rpt.itemsByClass)) {
-          if (cls === 'contract' || cls === 'data' || !Array.isArray(items)) continue
-          for (const item of items) {
-            pushToPlane(item)
-          }
-        }
+      for (const item of report.itemsByClass.contract) pushToPlane(item, 1)
+      for (const item of report.itemsByClass.data) pushToPlane(item, 2)
+      for (const [cls, items] of Object.entries(report.itemsByClass)) {
+        if (cls === 'contract' || cls === 'data') continue
+        for (const item of items) pushToPlane(item)
       }
 
-      if (impactedFrontend.length + impactedApi.length + impactedBackend.length > 0 || db.getNodes3D().length === 0) {
+      const directCount = Object.values(report.itemsByClass)
+        .flat()
+        .filter((item) => item.depth === 1).length
 
       const sanitize = (id: string) => id.replace(/[^a-zA-Z0-9_]/g, '_')
       const lines: string[] = [
@@ -141,20 +151,24 @@ export function computeBlastRadius(query: string, db: DB, projectRoot: string = 
       lines.push('```')
 
       const rootZ = classifyNodePlane(matchedNode.id, matchedNode.kind)
-        return {
-          rootNode: {
-            id: matchedNode.id,
-            label: matchedNode.id,
-            file: (matchedNode as any).path || (matchedNode as any).file || matchedNode.id,
-            z: rootZ,
-          },
-          impactedFrontend,
-          impactedApi,
-          impactedBackend,
-          totalImpactCount: impactedFrontend.length + impactedApi.length + impactedBackend.length,
-          mermaid: lines.join('\n'),
-          crossStackReport: report,
-        }
+      return {
+        rootNode: {
+          id: matchedNode.id,
+          label: matchedNode.id,
+          file: (matchedNode as any).path || (matchedNode as any).file || matchedNode.id,
+          z: rootZ,
+        },
+        impactedFrontend,
+        impactedApi,
+        impactedBackend,
+        totalImpactCount: impactedFrontend.length + impactedApi.length + impactedBackend.length,
+        directCount,
+        contains:
+          matchedNode.kind === 'file'
+            ? store.getNodes<SymbolNode>('symbol').filter((s) => s.file === (matchedNode as FileNode).path).map((s) => s.name)
+            : undefined,
+        mermaid: lines.join('\n'),
+        crossStackReport: report,
       }
     }
   }
@@ -164,12 +178,7 @@ export function computeBlastRadius(query: string, db: DB, projectRoot: string = 
   const edges = db.getEdges3D()
 
   // Find root matching node
-  const root = nodes.find(
-    (n) =>
-      (n.id && n.id.toLowerCase().includes(q)) ||
-      (n.label && n.label.toLowerCase().includes(q)) ||
-      (n.file && n.file.toLowerCase().includes(q))
-  )
+  const root = findBestMatch(nodes, query, (n) => [n.id, n.label, n.file])
 
   if (!root) return null
 
@@ -282,11 +291,12 @@ export async function cmdBlast(target: string): Promise<void> {
     return
   }
 
-  const { rootNode, impactedFrontend, impactedApi, impactedBackend, totalImpactCount, mermaid } = result
+  const { rootNode, impactedFrontend, impactedApi, impactedBackend, totalImpactCount, directCount, contains, mermaid } = result
 
   console.log(`\n💥 Root Node: [Plane Z=${rootNode.z}] ${rootNode.label}`)
   console.log(`   Location: ${rootNode.file}${rootNode.line ? `:${rootNode.line}` : ''}`)
-  console.log(`   Total Blast Radius: ${totalImpactCount} dependent entities across 3 planes\n`)
+  if (contains?.length) console.log(`   Contains: ${contains.join(', ')}`)
+  console.log(`   Total Blast Radius: ${totalImpactCount} dependent entities across 3 planes${directCount !== undefined ? ` (${directCount} directly)` : ''}\n`)
 
   if (impactedBackend.length > 0) {
     console.log(`⛁ Plane Z=2 (Backend & Database Impacts - ${impactedBackend.length}):`)

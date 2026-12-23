@@ -4,6 +4,9 @@ import * as crypto from 'crypto'
 import DatabaseConstructor, { type Database, type Statement } from 'better-sqlite3'
 import { migrations } from '../schema'
 
+/** Files, then code, then the rest. Lookups take the first match, so the order must not depend on when a row was written. */
+const NODE_ORDER = "ORDER BY type = 'file' DESC, type = 'service' DESC, id"
+
 export class DB {
   public db: Database
   private readonly dbPath: string
@@ -18,7 +21,7 @@ export class DB {
       this.db.pragma('foreign_keys = ON')
       this.db.pragma('busy_timeout = 5000')
       this.applyMigrations()
-      this.backup()
+      if (!this.isBackupCurrent()) this.backup()
     } catch (err) {
       try {
         this.db.close()
@@ -40,6 +43,19 @@ export class DB {
     const dir = path.dirname(this.dbPath)
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true })
+    }
+  }
+
+  /** True when nothing was written since the last backup, so reads don't copy the database again. */
+  private isBackupCurrent(): boolean {
+    try {
+      const wal = `${this.dbPath}-wal`
+      if (fs.existsSync(wal) && fs.statSync(wal).size > 0) return false
+      const source = fs.statSync(this.dbPath)
+      const copy = fs.statSync(`${this.dbPath}.bak`)
+      return copy.size === source.size && copy.mtimeMs >= source.mtimeMs
+    } catch {
+      return false // No backup yet
     }
   }
 
@@ -177,7 +193,7 @@ export class DB {
         .prepare('SELECT * FROM symbols WHERE name LIKE ?')
         .all(`%${filterName}%`)
     }
-    return this.db.prepare('SELECT * FROM symbols').all()
+    return this.db.prepare('SELECT * FROM symbols ORDER BY file, name, id').all()
   }
 
   // Route operations
@@ -201,7 +217,7 @@ export class DB {
   }
 
   getRoutes(): any[] {
-    return this.db.prepare('SELECT * FROM routes').all()
+    return this.db.prepare('SELECT * FROM routes ORDER BY method, path, id').all()
   }
 
   // Model operations
@@ -224,7 +240,7 @@ export class DB {
   }
 
   getModels(): any[] {
-    return this.db.prepare('SELECT * FROM models').all()
+    return this.db.prepare('SELECT * FROM models ORDER BY name, id').all()
   }
 
   // Env var operations
@@ -260,7 +276,7 @@ export class DB {
   }
 
   getAuthSignals(): any[] {
-    return this.db.prepare('SELECT * FROM auth_signals').all()
+    return this.db.prepare('SELECT * FROM auth_signals ORDER BY file, line, id').all()
   }
 
   // Edge operations
@@ -488,6 +504,19 @@ export class DB {
       const now = Date.now()
       const expiresAt = now + ttlMs
 
+      // Checked inside the transaction: another process may have claimed it since the caller looked
+      const task = this.stmt('SELECT status, claim_id FROM job_tasks WHERE id = ?').get(taskId) as
+        | { status: string; claim_id: string | null }
+        | undefined
+      if (!task) return false
+      if (task.status !== 'pending') {
+        const holder = task.claim_id
+          ? this.stmt('SELECT id FROM claims WHERE id = ? AND expires_at > ?').get(task.claim_id, now)
+          : undefined
+        if (task.status !== 'in_progress' || holder) return false
+        this.stmt('DELETE FROM claims WHERE id = ?').run(task.claim_id)
+      }
+
       const activeClaims = this.stmt('SELECT * FROM claims WHERE expires_at > ?').all(now) as any[]
       for (const claim of activeClaims) {
         const files = JSON.parse(claim.locked_files || '[]') as string[]
@@ -574,13 +603,13 @@ export class DB {
 
   getNodes3D(layer?: string): any[] {
     if (layer) {
-      return this.db.prepare('SELECT * FROM graph_nodes_3d WHERE layer = ?').all(layer)
+      return this.db.prepare(`SELECT * FROM graph_nodes_3d WHERE layer = ? ${NODE_ORDER}`).all(layer)
     }
-    return this.db.prepare('SELECT * FROM graph_nodes_3d').all()
+    return this.db.prepare(`SELECT * FROM graph_nodes_3d ${NODE_ORDER}`).all()
   }
 
   getEdges3D(): any[] {
-    return this.db.prepare('SELECT * FROM graph_edges_3d').all()
+    return this.db.prepare('SELECT * FROM graph_edges_3d ORDER BY id').all()
   }
 
   // Flow operations
@@ -601,12 +630,12 @@ export class DB {
   }
 
   getFlows(): any[] {
-    return this.db.prepare('SELECT * FROM flow_definitions').all()
+    return this.db.prepare('SELECT * FROM flow_definitions ORDER BY id').all()
   }
 
   getFlow(name: string): any {
     return this.db
-      .prepare('SELECT * FROM flow_definitions WHERE name LIKE ? OR id LIKE ? LIMIT 1')
+      .prepare('SELECT * FROM flow_definitions WHERE name LIKE ? OR id LIKE ? ORDER BY id LIMIT 1')
       .get(`%${name}%`, `%${name}%`)
   }
 

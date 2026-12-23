@@ -8,8 +8,9 @@ import {
   ExtractionResult,
   CapabilityLevel,
 } from './types'
+import { codeSymbols } from '../link/code'
 import { parseGoFile } from '../parse/go'
-import { SymbolNode, RouteNode, TableNode, ColumnNode, ConfigNode, FlowNode } from '../model/node-types'
+import { RouteNode, TableNode, ColumnNode, ConfigNode, FlowNode } from '../model/node-types'
 import { Edge } from '../model/edge-types'
 import { createStaticEvidence } from '../model/evidence'
 import { SecurityAuthorizer } from '../security/authorizer'
@@ -58,33 +59,7 @@ export class GoAdapter implements EscAdapter {
     const edges: Edge[] = []
     const ev = [createStaticEvidence({ file: relPath, method: 'go_parser', parser: 'go' })]
 
-    for (const s of parsed.structs) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${s.name}`,
-        name: s.name,
-        symbolKind: s.kind,
-        signature: `type ${s.name}`,
-        file: relPath,
-        startLine: s.line,
-        endLine: s.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
-    }
-
-    for (const fn of parsed.functions) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${fn.name}`,
-        name: fn.name,
-        symbolKind: fn.receiver ? 'method' : 'function',
-        signature: fn.signature,
-        file: relPath,
-        startLine: fn.line,
-        endLine: fn.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
-    }
+    nodes.push(...codeSymbols(relPath, content))
 
     for (const r of parsed.routes) {
       const routeId = `route:${r.method}:${r.path}`
@@ -154,10 +129,6 @@ export class GoAdapter implements EscAdapter {
         source: 'parsed',
       } satisfies FlowNode)
       edges.push({ from: `file:${relPath}`, to: flowId, kind: 'realizes', source: 'parsed', resolved: true, evidence: ev })
-    }
-
-    for (const callee of parsed.calls) {
-      edges.push({ from: `file:${relPath}`, to: `symbol:${callee}`, kind: 'calls', source: 'parsed', resolved: false, evidence: ev })
     }
 
     return {

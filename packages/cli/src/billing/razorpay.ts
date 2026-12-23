@@ -14,7 +14,7 @@ import {
   BILLING_PLANS,
 } from './types'
 import { isWebhookProcessed, markWebhookProcessed } from './processed-webhooks'
-import { upgradeKeyTier, topUpKeyCredits, setPaymentStatus } from './quota'
+import { upgradeKeyTier, topUpKeyCredits, recordPaymentFailure } from './quota'
 
 export interface RazorpayConfig {
   keyId?: string
@@ -191,20 +191,28 @@ export class RazorpayBillingProvider implements BillingProvider {
     }
     try { payload = JSON.parse(rawBody) } catch { return { event: 'unknown', handled: false } }
     const eventType = payload?.event || payload?.type || 'payment.captured'
-    const eventId =
-      payload?.id ||
-      payload?.payload?.payment?.entity?.id ||
-      payload?.payload?.order?.entity?.id ||
-      `rzp_evt_${Date.now()}`
-
-    // Webhook idempotency guard
-    if (isWebhookProcessed(eventId, this.projectRoot)) {
-      return { event: eventType, handled: true, details: { idempotentDuplicate: true } }
-    }
-
-    // Extract keyId and tier
     const paymentEntity = payload?.payload?.payment?.entity
     const orderEntity = payload?.payload?.order?.entity
+
+    // One payment produces several events (failed, authorized, captured), so its id alone does not
+    // identify an event. Razorpay's own event id is only in an unsigned header, so it is not used.
+    const entityId = paymentEntity?.id || orderEntity?.id
+    const eventId = payload?.id || `${eventType}:${entityId || `rzp_evt_${Date.now()}`}`
+
+    // payment.captured and order.paid both report the same money: credit it once.
+    const settlementIds = [paymentEntity?.id, paymentEntity?.order_id, orderEntity?.id]
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      .map((id) => `settled:${id}`)
+    const isPaymentOutcome =
+      eventType === 'payment.captured' || eventType === 'order.paid' || eventType === 'payment.failed'
+    const alreadySettled =
+      isPaymentOutcome &&
+      settlementIds.some((id) => isWebhookProcessed(id, this.projectRoot))
+
+    // Webhook idempotency guard
+    if (alreadySettled || isWebhookProcessed(eventId, this.projectRoot)) {
+      return { event: eventType, handled: true, details: { idempotentDuplicate: true } }
+    }
 
     const keyId =
       paymentEntity?.notes?.keyId ||
@@ -266,12 +274,13 @@ export class RazorpayBillingProvider implements BillingProvider {
             amountInr: paidInr,
           },
         }
+        for (const id of settlementIds) markWebhookProcessed(id, this.projectRoot)
         break
       }
 
       case 'payment.failed': {
-        setPaymentStatus(keyId, 'past_due', this.projectRoot)
-        result = { event: eventType, handled: true, details: { status: 'past_due' } }
+        const status = recordPaymentFailure(keyId, this.projectRoot)
+        result = { event: eventType, handled: true, details: { status } }
         break
       }
 

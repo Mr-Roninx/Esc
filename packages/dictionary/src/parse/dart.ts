@@ -29,7 +29,6 @@ export interface DartParseResult {
   renderedWidgets: string[]
   pageRoutes: Array<{ path: string; componentName?: string; line: number }>
   apiCalls: Array<{ method: string; path: string; line: number }>
-  calls: string[]
   authSignals: Array<{ type: string; name: string; line: number; authLevel: string }>
   uiElements: Array<{ tag: string; label: string; line: number; apiCalls: string[] }>
   flows: Array<{ name: string; line: number; steps: Array<{ id: string; type: string; label: string }> }>
@@ -52,7 +51,6 @@ export function parseDartFile(content: string): DartParseResult {
   const renderedWidgets = new Set<string>()
   const pageRoutes: Array<{ path: string; componentName?: string; line: number }> = []
   const apiCalls: Array<{ method: string; path: string; line: number }> = []
-  const calls = new Set<string>()
   const authSignals: Array<{ type: string; name: string; line: number; authLevel: string }> = []
   const uiElements: Array<{ tag: string; label: string; line: number; apiCalls: string[] }> = []
   const flows: Array<{ name: string; line: number; steps: Array<{ id: string; type: string; label: string }> }> = []
@@ -232,14 +230,6 @@ export function parseDartFile(content: string): DartParseResult {
     authSignals.push({ type: 'session_check', name: 'FirebaseAuth', line: 1, authLevel: 'session' })
   }
 
-  // 8. Function call identifiers
-  for (const cm2 of masked.matchAll(/\b([a-z_][a-zA-Z0-9_]*)\s*\(/g)) {
-    const fn = cm2[1]
-    if (!['if', 'for', 'while', 'switch', 'catch', 'return', 'print', 'setState'].includes(fn)) {
-      calls.add(fn)
-    }
-  }
-
   return {
     imports: [...new Set(imports)],
     exports: [...new Set(exports)],
@@ -248,7 +238,6 @@ export function parseDartFile(content: string): DartParseResult {
     renderedWidgets: [...renderedWidgets],
     pageRoutes,
     apiCalls,
-    calls: [...calls],
     authSignals,
     uiElements,
     flows,

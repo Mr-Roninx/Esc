@@ -1,6 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
+import { withFileLock } from '../core/file-lock'
 import { NodeKind, Node, FileCard, EdgeKind, Edge, ClaimRecord, validateCard, createStaticEvidence } from '../model'
 
 export interface Revision {
@@ -48,6 +49,9 @@ const GRAPH_FILES = [
 
 type GraphFileName = (typeof GRAPH_FILES)[number]
 
+/** The same order as localeCompare, and much faster on large files. */
+const byId = new Intl.Collator()
+
 function renameSyncWithRetry(src: string, dest: string): void {
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
@@ -69,7 +73,7 @@ export class JsonlStore {
   private readonly graphDir: string
   private readonly revisionsPath: string
   private readonly changesPath: string
-  private readonly fileCache = new Map<string, { mtimeMs: number; size: number; records: unknown[] }>()
+  private readonly fileCache = new Map<string, { version: string; records: unknown[] }>()
 
   constructor(root: string) {
     this.root = root
@@ -121,16 +125,33 @@ export class JsonlStore {
     }
   }
 
+  /** Every write replaces the file, so its id changes even when the time and size do not. */
+  private fileVersion(filePath: string): string {
+    const stat = fs.statSync(filePath, { bigint: true })
+    return `${stat.ino}:${stat.mtimeNs}:${stat.size}`
+  }
+
+  /**
+   * Serializes read-change-write cycles between processes, so agents saving at the same moment
+   * keep each other's records. Not reentrant: call it only from methods that don't call each other.
+   */
+  private withWriteLock(fn: () => void): void {
+    withFileLock(path.join(this.root, '.esc', 'cache', 'graph.lock'), fn, {
+      waitMs: 15_000,
+      staleMs: 30_000,
+    })
+  }
+
   private readJsonl<T>(filePath: string): T[] {
     if (!fs.existsSync(filePath)) return []
-    let stat: fs.Stats
+    let version: string
     try {
-      stat = fs.statSync(filePath)
+      version = this.fileVersion(filePath)
     } catch {
       return []
     }
     const cached = this.fileCache.get(filePath)
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (cached && cached.version === version) {
       return [...cached.records] as T[]
     }
 
@@ -145,7 +166,7 @@ export class JsonlStore {
         // Skip corrupted or truncated partial lines gracefully
       }
     }
-    this.fileCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, records: results })
+    this.fileCache.set(filePath, { version, records: results })
     return [...results]
   }
 
@@ -153,7 +174,7 @@ export class JsonlStore {
     const sorted = [...records].sort((a, b) => {
       const aId = (a as { id?: string }).id ?? `${(a as any).from ?? ''}->${(a as any).to ?? ''}->${(a as any).kind ?? ''}`
       const bId = (b as { id?: string }).id ?? `${(b as any).from ?? ''}->${(b as any).to ?? ''}->${(b as any).kind ?? ''}`
-      return aId.localeCompare(bId)
+      return byId.compare(aId, bId)
     })
     const lines = sorted.map((r) => JSON.stringify(r))
     const payload = lines.join('\n') + (lines.length > 0 ? '\n' : '')
@@ -162,8 +183,7 @@ export class JsonlStore {
       fs.writeFileSync(tmpPath, payload, 'utf-8')
       renameSyncWithRetry(tmpPath, filePath)
       try {
-        const stat = fs.statSync(filePath)
-        this.fileCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, records: sorted })
+        this.fileCache.set(filePath, { version: this.fileVersion(filePath), records: sorted })
       } catch {
         this.fileCache.delete(filePath)
       }
@@ -212,63 +232,69 @@ export class JsonlStore {
   }
 
   upsertNode(node: Node): void {
-    const fileName = this.kindToFileName(node.kind)
-    if (!fileName) throw new Error(`Unknown node kind: ${node.kind}`)
-    const filePath = path.join(this.graphDir, fileName)
-    const records = this.readJsonl<Node>(filePath)
-    const idx = records.findIndex((n) => n.id === node.id)
-    if (idx >= 0) {
-      records[idx] = node
-    } else {
-      records.push(node)
-    }
-    this.writeJsonl(filePath, records)
-  }
-
-  upsertNodes(nodes: Node[]): void {
-    const byFile = new Map<string, Node[]>()
-    for (const node of nodes) {
+    this.withWriteLock(() => {
       const fileName = this.kindToFileName(node.kind)
       if (!fileName) throw new Error(`Unknown node kind: ${node.kind}`)
       const filePath = path.join(this.graphDir, fileName)
-      const bucket = byFile.get(filePath) ?? []
-      bucket.push(node)
-      byFile.set(filePath, bucket)
-    }
-    for (const [filePath, batch] of byFile) {
       const records = this.readJsonl<Node>(filePath)
-      const indexById = new Map(records.map((r, i) => [r.id, i]))
-      for (const node of batch) {
-        const idx = indexById.get(node.id)
-        if (idx !== undefined) {
-          records[idx] = node
-        } else {
-          indexById.set(node.id, records.length)
-          records.push(node)
-        }
+      const idx = records.findIndex((n) => n.id === node.id)
+      if (idx >= 0) {
+        records[idx] = node
+      } else {
+        records.push(node)
       }
       this.writeJsonl(filePath, records)
-    }
+    })
+  }
+
+  upsertNodes(nodes: Node[]): void {
+    this.withWriteLock(() => {
+      const byFile = new Map<string, Node[]>()
+      for (const node of nodes) {
+        const fileName = this.kindToFileName(node.kind)
+        if (!fileName) throw new Error(`Unknown node kind: ${node.kind}`)
+        const filePath = path.join(this.graphDir, fileName)
+        const bucket = byFile.get(filePath) ?? []
+        bucket.push(node)
+        byFile.set(filePath, bucket)
+      }
+      for (const [filePath, batch] of byFile) {
+        const records = this.readJsonl<Node>(filePath)
+        const indexById = new Map(records.map((r, i) => [r.id, i]))
+        for (const node of batch) {
+          const idx = indexById.get(node.id)
+          if (idx !== undefined) {
+            records[idx] = node
+          } else {
+            indexById.set(node.id, records.length)
+            records.push(node)
+          }
+        }
+        this.writeJsonl(filePath, records)
+      }
+    })
   }
 
   deleteNodes(ids: string[]): void {
     if (ids.length === 0) return
-    const idSet = new Set(ids)
-    const filesToScan = new Set<string>()
-    for (const id of ids) {
-      const kind = id.split(':')[0] as NodeKind
-      const fileName = this.kindToFileName(kind)
-      if (fileName) filesToScan.add(path.join(this.graphDir, fileName))
-    }
-    // Also scan general nodes.jsonl in case custom/legacy IDs reside there
-    filesToScan.add(path.join(this.graphDir, 'nodes.jsonl'))
-    for (const filePath of filesToScan) {
-      const records = this.readJsonl<Node>(filePath)
-      const filtered = records.filter((n) => !idSet.has(n.id))
-      if (filtered.length !== records.length) {
-        this.writeJsonl(filePath, filtered)
+    this.withWriteLock(() => {
+      const idSet = new Set(ids)
+      const filesToScan = new Set<string>()
+      for (const id of ids) {
+        const kind = id.split(':')[0] as NodeKind
+        const fileName = this.kindToFileName(kind)
+        if (fileName) filesToScan.add(path.join(this.graphDir, fileName))
       }
-    }
+      // Also scan general nodes.jsonl in case custom/legacy IDs reside there
+      filesToScan.add(path.join(this.graphDir, 'nodes.jsonl'))
+      for (const filePath of filesToScan) {
+        const records = this.readJsonl<Node>(filePath)
+        const filtered = records.filter((n) => !idSet.has(n.id))
+        if (filtered.length !== records.length) {
+          this.writeJsonl(filePath, filtered)
+        }
+      }
+    })
   }
 
   deleteNode(id: string): void {
@@ -328,32 +354,36 @@ export class JsonlStore {
 
   upsertEdges(incoming: Edge[]): void {
     if (incoming.length === 0) return
-    const filePath = path.join(this.graphDir, 'edges.jsonl')
-    const edges = this.readJsonl<Edge>(filePath)
-    const indexMap = new Map(edges.map((e, i) => [`${e.from}\0${e.to}\0${e.kind}`, i]))
-    for (const rawEdge of incoming) {
-      const edge = this.ensureEdgeDefaults({ ...rawEdge })
-      const key = `${edge.from}\0${edge.to}\0${edge.kind}`
-      const idx = indexMap.get(key)
-      if (idx !== undefined) {
-        edges[idx] = edge
-      } else {
-        indexMap.set(key, edges.length)
-        edges.push(edge)
+    this.withWriteLock(() => {
+      const filePath = path.join(this.graphDir, 'edges.jsonl')
+      const edges = this.readJsonl<Edge>(filePath)
+      const indexMap = new Map(edges.map((e, i) => [`${e.from}\0${e.to}\0${e.kind}`, i]))
+      for (const rawEdge of incoming) {
+        const edge = this.ensureEdgeDefaults({ ...rawEdge })
+        const key = `${edge.from}\0${edge.to}\0${edge.kind}`
+        const idx = indexMap.get(key)
+        if (idx !== undefined) {
+          edges[idx] = edge
+        } else {
+          indexMap.set(key, edges.length)
+          edges.push(edge)
+        }
       }
-    }
-    this.writeJsonl(filePath, edges)
+      this.writeJsonl(filePath, edges)
+    })
   }
 
   deleteEdges(keys: Array<{ from: string; to: string; kind: EdgeKind }>): void {
     if (keys.length === 0) return
-    const filePath = path.join(this.graphDir, 'edges.jsonl')
-    const edges = this.readJsonl<Edge>(filePath)
-    const keySet = new Set(keys.map((k) => `${k.from}\0${k.to}\0${k.kind}`))
-    const filtered = edges.filter((e) => !keySet.has(`${e.from}\0${e.to}\0${e.kind}`))
-    if (filtered.length !== edges.length) {
-      this.writeJsonl(filePath, filtered)
-    }
+    this.withWriteLock(() => {
+      const filePath = path.join(this.graphDir, 'edges.jsonl')
+      const edges = this.readJsonl<Edge>(filePath)
+      const keySet = new Set(keys.map((k) => `${k.from}\0${k.to}\0${k.kind}`))
+      const filtered = edges.filter((e) => !keySet.has(`${e.from}\0${e.to}\0${e.kind}`))
+      if (filtered.length !== edges.length) {
+        this.writeJsonl(filePath, filtered)
+      }
+    })
   }
 
   deleteEdge(from: string, to: string, kind: EdgeKind): void {
@@ -372,30 +402,34 @@ export class JsonlStore {
 
   upsertClaims(incoming: ClaimRecord[]): void {
     if (incoming.length === 0) return
-    const filePath = path.join(this.graphDir, 'claims.jsonl')
-    const claims = this.readJsonl<ClaimRecord>(filePath)
-    const idxMap = new Map(claims.map((c, i) => [c.id, i]))
-    for (const claim of incoming) {
-      const idx = idxMap.get(claim.id)
-      if (idx !== undefined) {
-        claims[idx] = claim
-      } else {
-        idxMap.set(claim.id, claims.length)
-        claims.push(claim)
+    this.withWriteLock(() => {
+      const filePath = path.join(this.graphDir, 'claims.jsonl')
+      const claims = this.readJsonl<ClaimRecord>(filePath)
+      const idxMap = new Map(claims.map((c, i) => [c.id, i]))
+      for (const claim of incoming) {
+        const idx = idxMap.get(claim.id)
+        if (idx !== undefined) {
+          claims[idx] = claim
+        } else {
+          idxMap.set(claim.id, claims.length)
+          claims.push(claim)
+        }
       }
-    }
-    this.writeJsonl(filePath, claims)
+      this.writeJsonl(filePath, claims)
+    })
   }
 
   deleteClaims(ids: string[]): void {
     if (ids.length === 0) return
-    const filePath = path.join(this.graphDir, 'claims.jsonl')
-    const claims = this.readJsonl<ClaimRecord>(filePath)
-    const idSet = new Set(ids)
-    const filtered = claims.filter((c) => !idSet.has(c.id))
-    if (filtered.length !== claims.length) {
-      this.writeJsonl(filePath, filtered)
-    }
+    this.withWriteLock(() => {
+      const filePath = path.join(this.graphDir, 'claims.jsonl')
+      const claims = this.readJsonl<ClaimRecord>(filePath)
+      const idSet = new Set(ids)
+      const filtered = claims.filter((c) => !idSet.has(c.id))
+      if (filtered.length !== claims.length) {
+        this.writeJsonl(filePath, filtered)
+      }
+    })
   }
 
   deleteClaim(id: string): void {
@@ -410,43 +444,45 @@ export class JsonlStore {
   }
 
   upsertFileCard(card: FileCard): void {
-    const errors = validateCard(card)
-    if (errors.length > 0) {
-      throw new Error(`Card validation failed: ${errors.join(', ')}`)
-    }
-    const filePath = path.join(this.graphDir, 'files.jsonl')
-    const records = this.readJsonl<FileCard & { kind: NodeKind }>(filePath)
-    const node: Node = {
-      kind: 'file',
-      id: card.id,
-      path: card.id.replace(/^file:/, ''),
-      language: card.language,
-      hash: card.hash,
-      size: 0,
-      purpose: { text: card.purpose.text || card.purpose.value || '', source: card.purpose.source },
-      exports: card.exports.map((e) => ({
-        name: e.name,
-        kind: e.kind,
-        signature: e.signature,
-        source: e.source,
-      })),
-      imports: card.imports,
-      importedBy: card.importedBy,
-      reads: card.reads,
-      writes: card.writes,
-      usecases: card.usecases,
-      invariants: card.invariants,
-      changeRisk: card.changeRisk,
-      lastAnalyzed: card.lastAnalyzed,
-      source: 'parsed',
-    }
-    const idx = records.findIndex((r) => r.id === card.id)
-    if (idx >= 0) {
-      records[idx] = node as any
-    } else {
-      records.push(node as any)
-    }
-    this.writeJsonl(filePath, records)
+    this.withWriteLock(() => {
+      const errors = validateCard(card)
+      if (errors.length > 0) {
+        throw new Error(`Card validation failed: ${errors.join(', ')}`)
+      }
+      const filePath = path.join(this.graphDir, 'files.jsonl')
+      const records = this.readJsonl<FileCard & { kind: NodeKind }>(filePath)
+      const node: Node = {
+        kind: 'file',
+        id: card.id,
+        path: card.id.replace(/^file:/, ''),
+        language: card.language,
+        hash: card.hash,
+        size: 0,
+        purpose: { text: card.purpose.text || card.purpose.value || '', source: card.purpose.source },
+        exports: card.exports.map((e) => ({
+          name: e.name,
+          kind: e.kind,
+          signature: e.signature,
+          source: e.source,
+        })),
+        imports: card.imports,
+        importedBy: card.importedBy,
+        reads: card.reads,
+        writes: card.writes,
+        usecases: card.usecases,
+        invariants: card.invariants,
+        changeRisk: card.changeRisk,
+        lastAnalyzed: card.lastAnalyzed,
+        source: 'parsed',
+      }
+      const idx = records.findIndex((r) => r.id === card.id)
+      if (idx >= 0) {
+        records[idx] = node as any
+      } else {
+        records.push(node as any)
+      }
+      this.writeJsonl(filePath, records)
+    })
   }
 
   // ---- Revisions and changes ----

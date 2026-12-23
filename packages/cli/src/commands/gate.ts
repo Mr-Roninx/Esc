@@ -51,6 +51,7 @@ export async function cmdGate(
             activeRole: decision.role || null,
             activeTier: decision.tier || null,
             creditsRemaining: decision.creditsRemaining ?? null,
+            planSource: decision.planSource ?? null,
           },
           null,
           2
@@ -61,7 +62,7 @@ export async function cmdGate(
 
     const statusBadge = decision.allowed ? badge('pass') : badge('fail')
     console.log(`\n${statusBadge} ${c.bold(`Gate Policy Inspection: esc ${targetCmd}`)}`)
-    console.log(`  Auth Mode:      ${decision.requireApiKey ? c.cyan('Strict API Key Required') : c.dim('Local Open Mode')}`)
+    console.log(`  Auth Mode:      ${decision.requireApiKey ? c.cyan('Strict API Key Required') : decision.planSource === 'account' ? c.cyan('Esc account') : decision.planSource === 'free' ? c.dim('No account (Free)') : c.dim('Local Open Mode')}`)
     console.log(`  Required Role:  ${c.cyan(decision.requiredRole)} (active: ${decision.role ? c.white(decision.role) : c.dim('n/a')})`)
     console.log(`  Required Tier:  ${c.cyan(decision.requiredTier)} (active: ${decision.tier ? c.white(decision.tier) : c.dim('n/a')})`)
     console.log(`  Credit Cost:    ${c.cyan(`${decision.creditsRequired} op(s)`)} (remaining: ${decision.creditsRemaining !== undefined ? c.white(decision.creditsRemaining.toLocaleString()) : c.dim('unmetered')})`)

@@ -158,6 +158,11 @@ export class Scanner {
     return { added, modified, deleted, unchanged, all }
   }
 
+  /** Relative paths of every file a scan would index, without reading their contents. */
+  public listFiles(): string[] {
+    return this.findFiles(this.projectRoot)
+  }
+
   private findFiles(dir: string, baseDir: string = dir): string[] {
     const results: string[] = []
     if (!fs.existsSync(dir)) return results

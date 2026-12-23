@@ -8,9 +8,9 @@ import {
   ExtractionResult,
   CapabilityLevel,
 } from './types'
+import { codeSymbols } from '../link/code'
 import { parseJvmFile } from '../parse/jvm'
 import {
-  SymbolNode,
   RouteNode,
   TableNode,
   ColumnNode,
@@ -67,33 +67,7 @@ export class KotlinAdapter implements EscAdapter {
     const ev = [createStaticEvidence({ file: relPath, method: 'kotlin_parser', parser: 'kotlin' })]
     const uiComponents: any[] = []
 
-    for (const t of parsed.types) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${t.name}`,
-        name: t.name,
-        symbolKind: t.kind,
-        signature: `${t.kind} ${t.name}`,
-        file: relPath,
-        startLine: t.line,
-        endLine: t.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
-    }
-
-    for (const m of parsed.methods) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${m.className ? `${m.className}.${m.name}` : m.name}`,
-        name: m.name,
-        symbolKind: m.className ? 'method' : 'function',
-        signature: m.signature,
-        file: relPath,
-        startLine: m.line,
-        endLine: m.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
-    }
+    nodes.push(...codeSymbols(relPath, content))
 
     // Backend HTTP Routes (Spring Boot / Ktor)
     for (const r of parsed.routes) {
@@ -221,10 +195,6 @@ export class KotlinAdapter implements EscAdapter {
         source: 'parsed',
       } satisfies FlowNode)
       edges.push({ from: `file:${relPath}`, to: flowId, kind: 'realizes', source: 'parsed', resolved: true, evidence: ev })
-    }
-
-    for (const callee of parsed.calls) {
-      edges.push({ from: `file:${relPath}`, to: `symbol:${callee}`, kind: 'calls', source: 'parsed', resolved: false, evidence: ev })
     }
 
     return {

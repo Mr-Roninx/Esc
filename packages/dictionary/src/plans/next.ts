@@ -1,10 +1,11 @@
 import { PlanEvents, Source } from './events'
 import { Graph } from '../graph'
+import { currentBranch } from '../core/git'
 import { Verifier } from '../verify/verifier'
 import { generateUuid } from './uuid-utils'
 
 export class PlanNext {
-  constructor(private graph: Graph, private verifier: Verifier) {}
+  constructor(private graph: Graph, private verifier: Verifier, private projectRoot: string = process.cwd()) {}
 
   next(task: string, files?: string[]): { claimId: string; event: any; relatedNodes: string[] } {
     const kws = task
@@ -22,7 +23,7 @@ export class PlanNext {
       .slice(0, 20)
 
     const claimId = generateUuid().substring(0, 8)
-    const event = PlanEvents.propose(claimId, 'main', relatedNodes.join(','), Source.Agent)
+    const event = PlanEvents.propose(claimId, currentBranch(this.projectRoot) ?? 'unknown', relatedNodes.join(','), Source.Agent)
 
     return { claimId, event, relatedNodes }
   }

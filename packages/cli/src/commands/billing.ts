@@ -15,6 +15,9 @@ import { BILLING_PLANS, SubscriptionTier } from '../billing/types'
 import { getBillingProvider } from '../billing/provider'
 import { getOrInitBilling, readBillingAudit } from '../billing/quota'
 import { c, badge, table } from '../interface/terminal'
+import { accountServer, planFor, syncAccount } from '../account/client'
+import { accountKeyFor } from '../interface/gates'
+import { printPlan } from './api'
 
 export interface BillingCommandOptions {
   key?: string
@@ -60,12 +63,50 @@ function renderProgressBar(current: number, total: number, width: number = 24): 
   return `${bar} ${pct}%`
 }
 
+/**
+ * Billing for builds with an account server, where plans are bought on the website. Returns false
+ * for projects that run on their own key, which keep the local commands.
+ */
+async function accountBilling(
+  sub: string,
+  args: string[],
+  options: BillingCommandOptions,
+  projectRoot: string
+): Promise<boolean> {
+  const server = accountServer()
+  if (!server || sub === 'plans') return false
+  const key = accountKeyFor(options, projectRoot)
+  if (!key && loadConfig({}, projectRoot).requireApiKey) return false
+
+  if (sub === 'subscribe' || sub === 'upgrade') {
+    const tier = String(args[1] || options.tier || '').toLowerCase()
+    const query = tier === 'standard' || tier === 'pro' ? `?plan=${tier}` : ''
+    console.log(`\nChoose and pay for a plan at ${c.cyan(`${server}/payment${query}`)}\n`)
+    return true
+  }
+  if (sub !== 'status' && sub !== 'usage' && sub !== 'history') {
+    console.log(`\nManage your plan at ${c.cyan(`${server}/payment`)}\n`)
+    return true
+  }
+
+  if (key) await syncAccount(key, 10_000)
+  const plan = planFor(key)
+  console.log('')
+  printPlan(plan)
+  if (plan.periodEnd) console.log(`  Until:          ${new Date(plan.periodEnd).toLocaleDateString()}`)
+  if (plan.notice) console.log(`  ${plan.notice}`)
+  console.log(key ? `  Details:        ${server}/usage\n` : `  No account connected. Plans: ${server}/payment\n`)
+  return true
+}
+
 export async function cmdBilling(
   args: string[],
   options: BillingCommandOptions = {},
   projectRoot: string = process.cwd()
 ): Promise<void> {
   const sub = args[0] || 'status'
+
+  if (await accountBilling(sub, args, options, projectRoot)) return
 
   switch (sub) {
     case 'plans': {

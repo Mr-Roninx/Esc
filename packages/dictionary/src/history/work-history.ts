@@ -1,10 +1,22 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { Ledger } from '../core/ledger'
+import { UserError } from '../core/types'
 import { JsonlStore } from '../store/jsonl'
 import { DecisionNode } from '../model/node-types'
 
-export type WorkHistoryKind = 'ledger' | 'revision' | 'task' | 'decision' | 'handoff'
+export const WORK_HISTORY_KINDS = ['ledger', 'revision', 'task', 'decision', 'handoff'] as const
+export type WorkHistoryKind = (typeof WORK_HISTORY_KINDS)[number]
+
+/** Checks filters that arrive as text. Says what is wrong instead of ignoring a filter it does not know. */
+export function readHistoryFilter(kind?: string | null, limit?: string | number | null): Pick<WorkHistoryFilter, 'kind' | 'limit'> {
+  const known = WORK_HISTORY_KINDS.find((name) => name === kind)
+  if (kind && !known) throw new UserError(`Unknown kind "${kind}". Use one of: ${WORK_HISTORY_KINDS.join(', ')}.`)
+  if (limit === undefined || limit === null || limit === '') return { kind: known }
+  const count = Number(limit)
+  if (!Number.isSafeInteger(count) || count < 1) throw new UserError('The limit must be a whole number of 1 or more.')
+  return { kind: known, limit: count }
+}
 
 export interface WorkHistoryEntry {
   id: string

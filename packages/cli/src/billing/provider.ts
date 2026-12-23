@@ -6,6 +6,7 @@
  */
 
 import * as crypto from 'crypto'
+import { accountServer } from '../account/client'
 import { RazorpayBillingProvider } from './razorpay'
 import {
   SubscriptionTier,
@@ -58,10 +59,16 @@ export class SimulatedBillingProvider implements BillingProvider {
     }
   }
 
+  /** Test payments may not unlock plans in a build that sells them. */
+  private assertTestSetup(): void {
+    if (accountServer()) throw new Error(`Test payments are off. Choose a plan at ${accountServer()}/payment`)
+  }
+
   async handleWebhook(
     payload: any,
     _signature?: string
   ): Promise<{ event: string; handled: boolean; details?: any }> {
+    this.assertTestSetup()
     const eventType = payload?.type || payload?.event || 'checkout.session.completed'
     const eventId = payload?.id
     if (eventId && isWebhookProcessed(eventId, this.projectRoot)) {
@@ -138,6 +145,7 @@ export class SimulatedBillingProvider implements BillingProvider {
     keyId: string,
     amountUsd: number
   ): Promise<{ success: boolean; creditsAdded: number; newBalance: number }> {
+    this.assertTestSetup()
     if (!Number.isFinite(amountUsd) || amountUsd <= 0 || amountUsd > 10_000) {
       return { success: false, creditsAdded: 0, newBalance: 0 }
     }

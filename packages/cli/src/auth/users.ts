@@ -4,7 +4,7 @@ import * as http from 'http';
 import * as https from 'https';
 import * as path from 'path';
 import { atomicWritePrivateFile } from '../atomic-file';
-import { generateKey, hashToken, loadKeys, saveKeys } from '../commands/key';
+import { CUSTOMER_KEY_PREFIX, generateKey, hashToken, loadKeys, saveKeys, withKeysLock } from '../commands/key';
 import { workspacePath } from '../workspace-boundary';
 
 export interface UserRecord {
@@ -64,6 +64,8 @@ export class AuthError extends Error {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEVICE_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+export const DEVICE_TTL_SECONDS = DEVICE_TTL_MS / 1000;
 const RESET_TTL_MS = 15 * 60 * 1000;
 const LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILED_ATTEMPTS = 5;
@@ -118,6 +120,23 @@ function readJsonArray<T>(filePath: string): T[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * Reads the account store. Unlike sessions, accounts cannot be recreated, so a damaged file stops
+ * the request: treating it as empty would let the next signup overwrite every account.
+ */
+function readUsers(projectRoot: string): UserRecord[] {
+  const filePath = getUsersFilePath(projectRoot);
+  if (!fs.existsSync(filePath)) return [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    if (Array.isArray(parsed)) return parsed as UserRecord[];
+  } catch {
+    // Reported below; parser messages can quote account data, so they are not logged.
+  }
+  console.error('[esc auth] .esc/users.json is damaged. Restore it from a backup.');
+  throw new AuthError(503, 'Accounts are unavailable right now. Please contact support.');
 }
 
 function writePrivateArray<T>(filePath: string, items: T[]): void {
@@ -217,33 +236,51 @@ function pruneFailures(key: string, now: number): number[] {
   return recent;
 }
 
-function checkLoginLockout(ip: string, email: string): void {
+/**
+ * Marks a browser the account owner has signed in with. It gives no access: it only gives that
+ * browser its own count of wrong passwords, so guesses made elsewhere cannot lock the owner out.
+ * Signed with the password hash, so every mark ends when the password changes.
+ */
+function deviceSignature(user: UserRecord, id: string, expires: string): string {
+  return crypto
+    .createHmac('sha256', user.passwordHash)
+    .update(`esc-device:${user.id}:${id}:${expires}`)
+    .digest('hex');
+}
+
+function issueDeviceToken(user: UserRecord): string {
+  const id = crypto.randomBytes(16).toString('hex');
+  const expires = String(Date.now() + DEVICE_TTL_MS);
+  return `${id}.${expires}.${deviceSignature(user, id, expires)}`;
+}
+
+/** The id of a browser this user has signed in with, or null. */
+function knownDevice(user: UserRecord | undefined, token: string | undefined): string | null {
+  const match = /^([a-f0-9]{32})\.(\d{13})\.([a-f0-9]{64})$/.exec(token ?? '');
+  if (!user || !match) return null;
+  const [, id, expires, signature] = match;
+  if (Number(expires) <= Date.now()) return null;
+  return timingSafeHexEqual(signature, deviceSignature(user, id, expires)) ? id : null;
+}
+
+function checkLoginLockout(counters: string[]): void {
   const now = Date.now();
-  const byEmail = pruneFailures(`email:${email}`, now);
-  const byIpEmail = pruneFailures(`ip:${ip}:${email}`, now);
-  if (byEmail.length >= MAX_FAILED_ATTEMPTS || byIpEmail.length >= MAX_FAILED_ATTEMPTS) {
+  if (counters.some((key) => pruneFailures(key, now).length >= MAX_FAILED_ATTEMPTS)) {
     throw new AuthError(
       429,
-      'Too many failed sign-in attempts. Wait 15 minutes before trying again.',
+      'Too many failed sign-in attempts. Wait 15 minutes, or reset your password.',
       900,
     );
   }
 }
 
-function recordLoginFailure(ip: string, email: string): void {
+function recordLoginFailure(counters: string[]): void {
   const now = Date.now();
-  const byEmail = pruneFailures(`email:${email}`, now);
-  byEmail.push(now);
-  failedAttempts.set(`email:${email}`, byEmail);
-
-  const byIpEmail = pruneFailures(`ip:${ip}:${email}`, now);
-  byIpEmail.push(now);
-  failedAttempts.set(`ip:${ip}:${email}`, byIpEmail);
+  for (const key of counters) failedAttempts.set(key, [...pruneFailures(key, now), now]);
 }
 
-function clearLoginFailures(ip: string, email: string): void {
-  failedAttempts.delete(`email:${email}`);
-  failedAttempts.delete(`ip:${ip}:${email}`);
+function clearLoginFailures(counters: string[]): void {
+  for (const key of counters) failedAttempts.delete(key);
 }
 
 export function clearAuthLockoutsForTest(): void {
@@ -453,19 +490,22 @@ function issueUserSession(
 export function signupUser(
   input: { name: unknown; email: unknown; password: unknown },
   projectRoot: string = process.cwd(),
-): { user: PublicUser; sessionToken: string; expiresAt: string } {
+): { user: PublicUser; sessionToken: string; expiresAt: string; deviceToken: string } {
+  if (process.env.ESC_ALLOW_SIGNUP?.trim().toLowerCase() === 'false') {
+    throw new AuthError(403, 'New sign-ups are closed. Ask your administrator for access.');
+  }
   const name = validateName(input.name);
   const email = normalizeEmail(input.email);
   const password = validatePassword(input.password);
 
   const usersFile = getUsersFilePath(projectRoot);
-  const users = readJsonArray<UserRecord>(usersFile);
+  const users = readUsers(projectRoot);
   if (users.some((u) => u.email === email)) {
     throw new AuthError(409, 'An account with this email already exists');
   }
 
   // Provision an isolated billing record; session remains non-admin for workspace routes.
-  const billingKey = generateKey(`account:${email}`, undefined, projectRoot, 'reader');
+  const billingKey = generateKey(`${CUSTOMER_KEY_PREFIX}${email}`, undefined, projectRoot, 'reader');
 
   const newUser: UserRecord = {
     id: `usr_${crypto.randomBytes(10).toString('hex')}`,
@@ -484,40 +524,42 @@ export function signupUser(
     user: toPublicUser(newUser),
     sessionToken: session.sessionToken,
     expiresAt: session.expiresAt,
+    deviceToken: issueDeviceToken(newUser),
   };
 }
 
 export function loginUser(
-  input: { email: unknown; password: unknown; ip?: string },
+  input: { email: unknown; password: unknown; ip?: string; deviceToken?: string },
   projectRoot: string = process.cwd(),
-): { user: PublicUser; sessionToken: string; expiresAt: string } {
+): { user: PublicUser; sessionToken: string; expiresAt: string; deviceToken: string } {
   const email = normalizeEmail(input.email);
   if (typeof input.password !== 'string' || !input.password) {
     throw new AuthError(400, 'Password is required');
   }
   const ip = input.ip || 'unknown';
-  checkLoginLockout(ip, email);
-
-  const users = readJsonArray<UserRecord>(getUsersFilePath(projectRoot));
-  const user = users.find((u) => u.email === email);
+  const user = readUsers(projectRoot).find((u) => u.email === email);
+  const device = knownDevice(user, input.deviceToken);
+  const counters = device ? [`device:${device}`] : [`email:${email}`, `ip:${ip}:${email}`];
+  checkLoginLockout(counters);
 
   if (!user) {
     verifyPassword(input.password, getDummyPasswordHash());
-    recordLoginFailure(ip, email);
+    recordLoginFailure(counters);
     throw new AuthError(401, 'Invalid email or password');
   }
 
   if (!verifyPassword(input.password, user.passwordHash)) {
-    recordLoginFailure(ip, email);
+    recordLoginFailure(counters);
     throw new AuthError(401, 'Invalid email or password');
   }
 
-  clearLoginFailures(ip, email);
+  clearLoginFailures(counters);
   const session = issueUserSession(user.id, projectRoot);
   return {
     user: toPublicUser(user),
     sessionToken: session.sessionToken,
     expiresAt: session.expiresAt,
+    deviceToken: issueDeviceToken(user),
   };
 }
 
@@ -539,7 +581,7 @@ export function authenticateUserSession(
   );
   if (!match) return null;
 
-  const users = readJsonArray<UserRecord>(getUsersFilePath(projectRoot));
+  const users = readUsers(projectRoot);
   const user = users.find((u) => u.id === match.userId);
   if (!user) return null;
 
@@ -583,21 +625,24 @@ export function issueAccountCliToken(
   role: 'operator';
   cliCommand: string;
 } {
-  const keys = loadKeys(projectRoot);
-  const existing = keys.find(
-    (k) => k.id === session.billingKeyId && !k.revoked,
-  );
-
-  if (existing) {
-    const rawKey = `esc_live_${crypto.randomBytes(24).toString('hex')}`;
-    const prefix = `${rawKey.slice(0, 14)}...`;
+  const rawKey = `esc_live_${crypto.randomBytes(24).toString('hex')}`;
+  const prefix = `${rawKey.slice(0, 14)}...`;
+  const replaced = withKeysLock(projectRoot, () => {
+    const keys = loadKeys(projectRoot);
+    const existing = keys.find(
+      (k) => k.id === session.billingKeyId && !k.revoked,
+    );
+    if (!existing) return false;
     existing.hash = hashToken(rawKey);
     existing.prefix = prefix;
     existing.role = 'operator';
     saveKeys(keys, projectRoot);
+    return true;
+  });
+  if (replaced) {
     return {
       token: rawKey,
-      keyId: existing.id,
+      keyId: session.billingKeyId,
       prefix,
       role: 'operator',
       cliCommand: `esc api set ${rawKey}`,
@@ -605,13 +650,13 @@ export function issueAccountCliToken(
   }
 
   const created = generateKey(
-    `account:${session.user.email}`,
+    `${CUSTOMER_KEY_PREFIX}${session.user.email}`,
     undefined,
     projectRoot,
     'operator',
   );
   const usersFile = getUsersFilePath(projectRoot);
-  const users = readJsonArray<UserRecord>(usersFile);
+  const users = readUsers(projectRoot);
   const updatedUsers = users.map((u) =>
     u.id === session.user.id
       ? { ...u, billingKeyId: created.metadata.id }
@@ -636,7 +681,7 @@ export async function requestPasswordReset(
   const ip = input.ip || 'unknown';
   checkResetRateLimit(ip, email);
 
-  const users = readJsonArray<UserRecord>(getUsersFilePath(projectRoot));
+  const users = readUsers(projectRoot);
   const user = users.find((u) => u.email === email);
   const deliveryConfigured = getResetDeliveryMode() !== 'none';
 
@@ -661,7 +706,7 @@ export async function requestPasswordReset(
 export function resetPasswordWithToken(
   input: { token: unknown; newPassword: unknown },
   projectRoot: string = process.cwd(),
-): { ok: true } {
+): { ok: true; deviceToken: string } {
   if (typeof input.token !== 'string' || !input.token.startsWith('esc_rst_')) {
     throw new AuthError(400, 'Reset link is invalid or has expired');
   }
@@ -682,9 +727,9 @@ export function resetPasswordWithToken(
   }
 
   const usersFile = getUsersFilePath(projectRoot);
-  const users = readJsonArray<UserRecord>(usersFile);
-  const userExists = users.some((u) => u.id === match.userId);
-  if (!userExists) {
+  const users = readUsers(projectRoot);
+  const user = users.find((u) => u.id === match.userId);
+  if (!user) {
     throw new AuthError(400, 'Reset link is invalid or has expired');
   }
 
@@ -700,20 +745,22 @@ export function resetPasswordWithToken(
   writePrivateArray(resetsFile, updatedResets);
 
   revokeAllUserSessions(match.userId, projectRoot);
-  return { ok: true };
+  // Guesses at the old password must not keep the owner out. Each guesser's own count stays.
+  clearLoginFailures([`email:${user.email}`]);
+  return { ok: true, deviceToken: issueDeviceToken({ ...user, passwordHash: nextHash }) };
 }
 
 export function changeUserPassword(
   userId: string,
   input: { currentPassword: unknown; newPassword: unknown; keepSessionId?: string },
   projectRoot: string = process.cwd(),
-): { ok: true } {
+): { ok: true; deviceToken: string } {
   if (typeof input.currentPassword !== 'string' || !input.currentPassword) {
     throw new AuthError(400, 'Current password is required');
   }
   const newPassword = validatePassword(input.newPassword);
   const usersFile = getUsersFilePath(projectRoot);
-  const users = readJsonArray<UserRecord>(usersFile);
+  const users = readUsers(projectRoot);
   const user = users.find((u) => u.id === userId);
   if (!user || !verifyPassword(input.currentPassword, user.passwordHash)) {
     throw new AuthError(401, 'Current password is incorrect');
@@ -725,7 +772,7 @@ export function changeUserPassword(
   );
   writePrivateArray(usersFile, updatedUsers);
   revokeAllUserSessions(userId, projectRoot, input.keepSessionId);
-  return { ok: true };
+  return { ok: true, deviceToken: issueDeviceToken({ ...user, passwordHash: nextHash }) };
 }
 
 export function issuePasswordResetForCli(
@@ -734,7 +781,7 @@ export function issuePasswordResetForCli(
   projectRoot: string = process.cwd(),
 ): { email: string; resetUrl: string; token: string; expiresAt: string } {
   const email = normalizeEmail(rawEmail);
-  const users = readJsonArray<UserRecord>(getUsersFilePath(projectRoot));
+  const users = readUsers(projectRoot);
   const user = users.find((u) => u.email === email);
   if (!user) {
     throw new AuthError(404, `No local account found for ${email}`);
@@ -751,7 +798,7 @@ export function setUserPasswordForCli(
   const email = normalizeEmail(rawEmail);
   const validated = validatePassword(newPassword);
   const usersFile = getUsersFilePath(projectRoot);
-  const users = readJsonArray<UserRecord>(usersFile);
+  const users = readUsers(projectRoot);
   const user = users.find((u) => u.email === email);
   if (!user) {
     throw new AuthError(404, `No local account found for ${email}`);

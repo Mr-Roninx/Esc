@@ -290,12 +290,12 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
     expect(Array.isArray(statusJson.recentActivity)).toBe(true);
     expect(statusJson.recentActivity[0]?.op).toBe('upgrade_to_standard');
 
-    // Issued CLI key can query workspace projects but cannot access admin /api/keys
+    // Issued CLI key reaches only its own plan: not the server's projects, and not admin /api/keys
     expect(
       (await fetch(`${baseUrl}/api/projects`, {
         headers: { Authorization: `Bearer ${cliJson.token}` },
       })).status,
-    ).toBe(200);
+    ).toBe(403);
     expect(
       (await fetch(`${baseUrl}/api/keys`, {
         headers: { Authorization: `Bearer ${cliJson.token}` },

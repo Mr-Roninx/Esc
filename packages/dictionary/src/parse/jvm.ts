@@ -37,7 +37,6 @@ export interface JvmParseResult {
   tables: JvmTableInfo[]
   repoReadsTables: string[]
   envVars: string[]
-  calls: string[]
   authSignals: Array<{ type: string; name: string; line: number; authLevel: string }>
   composeComponents: Array<{ name: string; line: number; children: string[]; buttons: Array<{ tag: string; label: string; line: number }> }>
   flows: Array<{ name: string; line: number; steps: Array<{ id: string; type: string; label: string }> }>
@@ -84,7 +83,6 @@ export function parseJvmFile(content: string, language: 'java' | 'kotlin'): JvmP
   const tables: JvmTableInfo[] = []
   const repoReadsTables = new Set<string>()
   const envVars = new Set<string>()
-  const calls = new Set<string>()
   const authSignals: JvmParseResult['authSignals'] = []
   const composeComponents: JvmParseResult['composeComponents'] = []
   const flows: JvmParseResult['flows'] = []
@@ -174,20 +172,24 @@ export function parseJvmFile(content: string, language: 'java' | 'kotlin'): JvmP
     const bodyMasked = masked.slice(openIdx + 1, closeIdx)
 
     if (language === 'java') {
-      const mRegex = /([a-zA-Z0-9_<>\[\],\s?]+?)\s+([a-z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)\s*(?:throws\s+[^{;]+)?(\{|;)/g
+      const mRegex = /(?<=[\w<>\[\],\s?]\s)([a-z_]\w*)\s*\(([^)]*)\)\s*(?:throws\s+[^{;]+)?(\{|;)/g
       let mm: RegExpExecArray | null
       while ((mm = mRegex.exec(bodyMasked)) !== null) {
-        const mName = mm[2]
+        const mName = mm[1]
         if (['if', 'for', 'while', 'switch', 'catch', 'return', 'new'].includes(mName)) continue
-        const absIdx = openIdx + 1 + mm.index
+        // The return type and modifiers before the name. Looking for them in the pattern itself takes minutes on large files.
+        let start = mm.index
+        while (start > 0 && /[\w<>[\],\s?]/.test(bodyMasked[start - 1])) start--
+        const absIdx = openIdx + 1 + start
+        const mText = bodyMasked.slice(start, mRegex.lastIndex)
         const preAnns = content.slice(Math.max(openIdx, absIdx - 220), absIdx)
         const mAnns = [...preAnns.matchAll(/@([A-Za-z0-9_]+)/g)].map((a) => a[1])
         const mLine = lineNumberAt(content, absIdx)
-        const mEndLine = mm[4] === '{' ? lineNumberAt(content, findMatchingBrace(masked, absIdx + mm[0].lastIndexOf('{'))) : mLine
+        const mEndLine = mm[3] === '{' ? lineNumberAt(content, findMatchingBrace(masked, absIdx + mText.lastIndexOf('{'))) : mLine
         methods.push({
           name: mName,
           className: name,
-          signature: `${mName}(${mm[3].trim()})`,
+          signature: `${mName}(${mm[2].trim()})`,
           line: mLine,
           endLine: mEndLine,
           annotations: mAnns,
@@ -199,7 +201,7 @@ export function parseJvmFile(content: string, language: 'java' | 'kotlin'): JvmP
         const mapMatch = preAnns.match(/@(Get|Post|Put|Delete|Patch)Mapping\s*(?:\(\s*(?:(?:value|path)\s*=\s*)?['"]([^'"]*)['"]\s*\))?/)
         const jaxMatch = preAnns.match(/@(GET|POST|PUT|DELETE|PATCH)\b[\s\S]*?(?:@Path\s*\(\s*['"]([^'"]+)['"]\s*\))?/)
         const reqMapMatch = preAnns.match(/@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?['"]([^'"]+)['"][^)]*RequestMethod\.(GET|POST|PUT|DELETE|PATCH)/)
-        const mCloseIdx = mm[4] === '{' ? findMatchingBrace(masked, absIdx + mm[0].lastIndexOf('{')) : absIdx + mm[0].length
+        const mCloseIdx = mm[3] === '{' ? findMatchingBrace(masked, absIdx + mText.lastIndexOf('{')) : absIdx + mText.length
         const methodSnippet = content.slice(Math.max(openIdx, absIdx - 220), mCloseIdx)
 
         if (mapMatch) {
@@ -355,14 +357,6 @@ export function parseJvmFile(content: string, language: 'java' | 'kotlin'): JvmP
     }
   }
 
-  // Extract outgoing method calls for L2 resolution (`service.doThing(...)`)
-  for (const cm of masked.matchAll(/\b([a-z_][a-zA-Z0-9_]*)\s*\(/g)) {
-    const callee = cm[1]
-    if (!['if', 'for', 'while', 'switch', 'when', 'catch', 'return', 'super', 'this', 'fun'].includes(callee)) {
-      calls.add(callee)
-    }
-  }
-
   return {
     packageName,
     imports: [...new Set(imports)],
@@ -374,7 +368,6 @@ export function parseJvmFile(content: string, language: 'java' | 'kotlin'): JvmP
     tables,
     repoReadsTables: [...repoReadsTables],
     envVars: [...envVars],
-    calls: [...calls],
     authSignals,
     composeComponents,
     flows,

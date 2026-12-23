@@ -3,10 +3,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { createDefaultDispatcher, startInteractiveShell } from './interface'
+import type * as Library from './library'
 
-export { createMcpServer, stdioHandler } from './mcp'
-export { createEscServer, cmdServe } from './commands/serve'
-export { cmdQuality } from './commands/quality'
 export * from './interface'
 
 function safeRealpath(targetPath: string): string {
@@ -33,6 +31,10 @@ export const isDirectExecution = (): boolean => {
     return false
   }
 }
+
+// The servers are large, so they load here only when Esc is imported. As a command, each one loads what it needs.
+const library = (isDirectExecution() ? {} : await import('./library')) as typeof Library
+export const { createMcpServer, stdioHandler, createEscServer, cmdServe, cmdQuality } = library
 
 async function main() {
   const dispatcher = createDefaultDispatcher()

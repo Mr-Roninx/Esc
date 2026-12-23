@@ -8,8 +8,9 @@ import {
   ExtractionResult,
   CapabilityLevel,
 } from './types'
+import { codeSymbols } from '../link/code'
 import { parseJvmFile } from '../parse/jvm'
-import { SymbolNode, RouteNode, TableNode, ColumnNode, ConfigNode, FlowNode } from '../model/node-types'
+import { RouteNode, TableNode, ColumnNode, ConfigNode, FlowNode } from '../model/node-types'
 import { Edge } from '../model/edge-types'
 import { createStaticEvidence } from '../model/evidence'
 import { SecurityAuthorizer } from '../security/authorizer'
@@ -58,33 +59,7 @@ export class JavaAdapter implements EscAdapter {
     const edges: Edge[] = []
     const ev = [createStaticEvidence({ file: relPath, method: 'java_parser', parser: 'java' })]
 
-    for (const t of parsed.types) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${t.name}`,
-        name: t.name,
-        symbolKind: t.kind,
-        signature: `${t.kind} ${t.name}`,
-        file: relPath,
-        startLine: t.line,
-        endLine: t.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
-    }
-
-    for (const m of parsed.methods) {
-      nodes.push({
-        kind: 'symbol',
-        id: `symbol:${relPath}#${m.className ? `${m.className}.${m.name}` : m.name}`,
-        name: m.name,
-        symbolKind: 'method',
-        signature: m.signature,
-        file: relPath,
-        startLine: m.line,
-        endLine: m.endLine,
-        source: 'parsed',
-      } satisfies SymbolNode)
-    }
+    nodes.push(...codeSymbols(relPath, content))
 
     for (const r of parsed.routes) {
       const routeId = `route:${r.method}:${r.path}`
@@ -162,10 +137,6 @@ export class JavaAdapter implements EscAdapter {
         source: 'parsed',
       } satisfies FlowNode)
       edges.push({ from: `file:${relPath}`, to: flowId, kind: 'realizes', source: 'parsed', resolved: true, evidence: ev })
-    }
-
-    for (const callee of parsed.calls) {
-      edges.push({ from: `file:${relPath}`, to: `symbol:${callee}`, kind: 'calls', source: 'parsed', resolved: false, evidence: ev })
     }
 
     return {

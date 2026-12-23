@@ -95,6 +95,15 @@ describe('System hardening regression tests', () => {
         body,
         headers: signature ? { 'x-razorpay-signature': signature } : {},
       });
+    // A paid key whose period has ended: the case where a failed payment must block access
+    const keys = loadKeys(root);
+    keys[0].billing = {
+      ...keys[0].billing!,
+      tier: 'standard',
+      paymentProvider: 'razorpay',
+      currentPeriodEnd: new Date(Date.now() - 1000).toISOString(),
+    };
+    saveKeys(keys, root);
     expect((await send(raw)).status).toBe(400);
     expect((await send(raw + ' ', sig)).status).toBe(400);
     expect(loadKeys(root)[0].billing?.status).toBe('active');

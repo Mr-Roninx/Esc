@@ -4,49 +4,6 @@
 
 import { CliDispatcher } from './dispatcher';
 import { startInteractiveShell } from './interactive';
-import { cmdInit } from '../commands/init';
-import { cmdSync } from '../commands/sync';
-import { cmdScan } from '../commands/scan';
-import { cmdUpdate } from '../commands/update';
-import { cmdRebuild } from '../commands/rebuild';
-import { cmdWatch } from '../commands/watch';
-import { cmdServe } from '../commands/serve';
-import { stdioHandler } from '../mcp';
-import { cmdHooks } from '../commands/hooks';
-import { cmdBlast } from '../commands/blast';
-import { cmdImpact } from '../commands/impact';
-import { cmdFlow, cmdTrace } from '../commands/flow';
-import { cmdView } from '../commands/view';
-import { cmdDiff } from '../commands/diff';
-import { cmdRules } from '../commands/rules';
-import { cmdTests } from '../commands/tests';
-import { cmdContext } from '../commands/context';
-import { cmdBrief } from '../commands/brief';
-import { cmdTaskStart, cmdTaskNote, cmdTaskDone } from '../commands/task';
-import { cmdHandoff } from '../commands/handoff';
-import { cmdDecide } from '../commands/decide';
-import { cmdHistory, cmdRecord } from '../commands/history';
-import { cmdJob } from '../commands/job';
-import { cmdLocks } from '../commands/locks';
-import { cmdKey } from '../commands/key';
-import { cmdApi } from '../commands/api';
-import { cmdAuth } from '../commands/auth';
-import { cmdBilling } from '../commands/billing';
-import { cmdStatus } from '../commands/status';
-import { cmdDoctor } from '../commands/doctor';
-import { cmdVerify } from '../commands/verify';
-import { cmdRepair } from '../commands/repair';
-import { cmdDrift } from '../commands/drift';
-import { cmdIncident } from '../commands/incident';
-import { cmdMigrate } from '../commands/migrate';
-import { cmdExport } from '../commands/export';
-import { cmdUsecase } from '../commands/usecase';
-import { cmdQuery } from '../commands/query';
-import { cmdFile } from '../commands/file';
-import { cmdQuality } from '../commands/quality';
-import { cmdGate } from '../commands/gate';
-import { cmdConfig } from '../commands/config-cmd';
-import { cmdBackup } from '../commands/backup';
 
 export * from './terminal';
 export * from './visualizer';
@@ -54,6 +11,7 @@ export * from './fuzzy';
 export * from './dispatcher';
 export * from './interactive';
 
+/** Each command loads its own code when it runs, so starting Esc stays fast. */
 export function createDefaultDispatcher(): CliDispatcher {
   const d = new CliDispatcher();
 
@@ -78,6 +36,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc init --yes', 'esc init --no-llm'],
     handler: async (_args, opts) => {
+      const { cmdInit } = await import('../commands/init');
       await cmdInit({
         yes: Boolean(opts.yes || opts.y),
         'no-llm': Boolean(opts['no-llm']),
@@ -98,6 +57,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc sync', 'esc sync --no-llm', 'esc sync pending --format json'],
     handler: async (args, opts) => {
+      const { cmdSync } = await import('../commands/sync');
       await cmdSync({
         'no-llm': Boolean(opts['no-llm']),
         yes: Boolean(opts.yes || opts.y),
@@ -118,6 +78,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc scan --full --no-llm'],
     handler: async (_args, opts) => {
+      const { cmdScan } = await import('../commands/scan');
       await cmdScan({
         full: Boolean(opts.full),
         'no-llm': Boolean(opts['no-llm']),
@@ -136,6 +97,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc update src/index.ts src/server.ts'],
     handler: async (args, opts) => {
+      const { cmdUpdate } = await import('../commands/update');
       await cmdUpdate({
         paths: args,
         'no-llm': Boolean(opts['no-llm']),
@@ -151,6 +113,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc rebuild',
     examples: ['esc rebuild'],
     handler: async () => {
+      const { cmdRebuild } = await import('../commands/rebuild');
       await cmdRebuild();
     },
   });
@@ -179,6 +142,7 @@ export function createDefaultDispatcher(): CliDispatcher {
       const extraArgs: string[] = [];
       if (opts.scope) extraArgs.push('--scope', String(opts.scope));
       if (opts.format) extraArgs.push('--format', String(opts.format));
+      const { cmdWatch } = await import('../commands/watch');
       await cmdWatch(args[0], extraArgs);
     },
   });
@@ -217,6 +181,7 @@ export function createDefaultDispatcher(): CliDispatcher {
       const envPort = process.env.PORT ? Number(process.env.PORT) : undefined;
       const resolvedPort = opts.port ?? opts.p ?? (envPort && Number.isFinite(envPort) ? envPort : 3100);
       const port = Number(resolvedPort);
+      const { cmdServe } = await import('../commands/serve');
       await cmdServe({
         port,
         host: opts.host ? String(opts.host) : process.env.HOST?.trim() || undefined,
@@ -242,6 +207,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc mcp'],
     handler: async (_args, opts) => {
+      const { stdioHandler } = await import('../mcp');
       await stdioHandler({
         projectRoot: opts['project-root']
           ? String(opts['project-root'])
@@ -261,6 +227,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc hooks status', 'esc hooks install'],
     handler: async (args, opts) => {
+      const { cmdHooks } = await import('../commands/hooks');
       await cmdHooks(args[0] ?? 'status', {
         projectRoot: opts['project-root']
           ? String(opts['project-root'])
@@ -277,6 +244,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc blast "<target>"',
     examples: ['esc blast "RepositoryWatcher"', 'esc blast "watcher.ts"'],
     handler: async (args) => {
+      const { cmdBlast } = await import('../commands/blast');
       await cmdBlast(args.join(' '));
     },
   });
@@ -293,6 +261,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc impact packages/cli/src/index.ts', 'esc impact DB --json'],
     handler: async (args, opts) => {
+      const { cmdImpact } = await import('../commands/impact');
       await cmdImpact(args[0] ?? '', {
         class: opts.class,
         json: Boolean(opts.json),
@@ -308,6 +277,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc flow [name]',
     examples: ['esc flow', 'esc flow handleClaimPending'],
     handler: async (args) => {
+      const { cmdFlow } = await import('../commands/flow');
       await cmdFlow(args[0]);
     },
   });
@@ -319,6 +289,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc trace "<target>"',
     examples: ['esc trace "App.tsx -> database.sqlite"'],
     handler: async (args) => {
+      const { cmdTrace } = await import('../commands/flow');
       await cmdTrace(args.join(' '));
     },
   });
@@ -336,6 +307,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc view layers', 'esc view routes --format json'],
     handler: async (args, opts) => {
+      const { cmdView } = await import('../commands/view');
       await cmdView(args[0] ?? '', {
         level: Number(opts.level ?? 0),
         format: opts.format as any,
@@ -358,6 +330,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     handler: async (args, opts) => {
       const fromArg = opts.from ? String(opts.from) : args[0] ? String(args[0]) : undefined;
       const toArg = opts.to ? String(opts.to) : args[1] ? String(args[1]) : undefined;
+      const { cmdDiff } = await import('../commands/diff');
       await cmdDiff({
         from: fromArg,
         to: toArg,
@@ -375,6 +348,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc rules check', 'esc rules check --json'],
     handler: async (args, opts) => {
+      const { cmdRules } = await import('../commands/rules');
       await cmdRules(args[0] ?? 'check', { json: Boolean(opts.json) });
     },
   });
@@ -390,6 +364,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc tests', 'esc tests --impact src/index.ts'],
     handler: async (_args, opts) => {
+      const { cmdTests } = await import('../commands/tests');
       await cmdTests({
         impact: opts.impact ? String(opts.impact) : undefined,
         run: Boolean(opts.run),
@@ -408,6 +383,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc query "ChangeJournal" --budget 1000'],
     handler: async (args, opts) => {
+      const { cmdQuery } = await import('../commands/query');
       await cmdQuery(args.join(' '), {
         budget: Number(opts.budget ?? 2000),
         depth: Number(opts.depth ?? 1),
@@ -422,6 +398,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc file <path>',
     examples: ['esc file packages/cli/src/index.ts'],
     handler: async (args) => {
+      const { cmdFile } = await import('../commands/file');
       await cmdFile(args[0] ?? '');
     },
   });
@@ -433,6 +410,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc usecase [name]',
     examples: ['esc usecase'],
     handler: async (args) => {
+      const { cmdUsecase } = await import('../commands/usecase');
       await cmdUsecase(args[0]);
     },
   });
@@ -454,6 +432,7 @@ export function createDefaultDispatcher(): CliDispatcher {
       const taskArg = typeof opts.task === 'string' && opts.task.trim()
         ? opts.task.trim()
         : args.join(' ').trim()
+      const { cmdContext } = await import('../commands/context');
       await cmdContext({
         'no-llm': Boolean(opts['no-llm']),
         task: taskArg || undefined,
@@ -473,6 +452,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc brief "Add rate limiting to REST server"'],
     handler: async (args, opts) => {
+      const { cmdBrief } = await import('../commands/brief');
       await cmdBrief({
         goal: args.join(' '),
         'no-llm': Boolean(opts['no-llm']),
@@ -484,28 +464,36 @@ export function createDefaultDispatcher(): CliDispatcher {
     name: 'task',
     category: 'agent',
     summary: 'Manage open agent task lifecycle (start, note, done)',
-    usage: 'esc task <start|note|done> [args] [--agent <id>]',
+    usage: 'esc task <start|note|done> [args] [--agent <id>] [--as <type>]',
     options: [
       { name: 'no-llm', type: 'boolean', description: 'Disable LLM calls' },
       { name: 'summary', type: 'string', description: 'Task completion summary' },
+      { name: 'as', type: 'string', description: 'What a note is: note (default), done, next, question, answered' },
       { name: 'agent', type: 'string', description: 'Agent identifier' },
     ],
     examples: [
       'esc task start "Fix login bug" --agent agent-1',
       'esc task note "Identified session token issue" --agent agent-1',
+      'esc task note "Add a test for expired tokens" --as next',
       'esc task done task-123 --summary "Resolved session issue" --agent agent-1',
     ],
     handler: async (args, opts) => {
       const sub = args[0];
       const agent = opts.agent ? String(opts.agent) : undefined;
       if (sub === 'start') {
+        const { cmdTaskStart } = await import('../commands/task');
         await cmdTaskStart(args.slice(1).join(' '), {
           'no-llm': Boolean(opts['no-llm']),
           agent,
         });
       } else if (sub === 'note') {
-        await cmdTaskNote(args.slice(1).join(' '), { agent });
+        const { cmdTaskNote } = await import('../commands/task');
+        await cmdTaskNote(args.slice(1).join(' '), {
+          agent,
+          as: opts.as !== undefined ? String(opts.as) : undefined,
+        });
       } else if (sub === 'done') {
+        const { cmdTaskDone } = await import('../commands/task');
         await cmdTaskDone(
           args[1] ?? '',
           opts.summary ? String(opts.summary) : '',
@@ -522,10 +510,12 @@ export function createDefaultDispatcher(): CliDispatcher {
     name: 'handoff',
     category: 'agent',
     summary: 'Render open task context as a brief for the next model',
-    usage: 'esc handoff',
+    usage: 'esc handoff [--agent <id>]',
+    options: [{ name: 'agent', type: 'string', description: 'Show only the task of this agent' }],
     examples: ['esc handoff'],
-    handler: async () => {
-      await cmdHandoff();
+    handler: async (_args, opts) => {
+      const { cmdHandoff } = await import('../commands/handoff');
+      await cmdHandoff({ agent: opts.agent ? String(opts.agent) : undefined });
     },
   });
 
@@ -542,6 +532,7 @@ export function createDefaultDispatcher(): CliDispatcher {
       'esc decide "Use SQLite WAL for fast concurrent writes" --on DB --agent agent-1',
     ],
     handler: async (args, opts) => {
+      const { cmdDecide } = await import('../commands/decide');
       await cmdDecide(args.join(' '), {
         on: opts.on ? String(opts.on) : '',
         agent: opts.agent ? String(opts.agent) : undefined,
@@ -564,6 +555,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc history --limit 20', 'esc history --kind task --json'],
     handler: async (_args, opts) => {
+      const { cmdHistory } = await import('../commands/history');
       cmdHistory({
         target: opts.target ? String(opts.target) : undefined,
         agent: opts.agent ? String(opts.agent) : undefined,
@@ -588,6 +580,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc record "Hardened webhook verification" --why "Prevent replay attacks"'],
     handler: async (args, opts) => {
+      const { cmdRecord } = await import('../commands/history');
       cmdRecord(args.join(' '), {
         why: opts.why ? String(opts.why) : undefined,
         agent: opts.agent ? String(opts.agent) : undefined,
@@ -609,6 +602,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc job list', 'esc job claim --agent agent-1 --role builder'],
     handler: async (args, opts) => {
+      const { cmdJob } = await import('../commands/job');
       await cmdJob(args, {
         agent: opts.agent ? String(opts.agent) : undefined,
         role: opts.role ? String(opts.role) : undefined,
@@ -624,6 +618,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc locks [list|release] [path]',
     examples: ['esc locks list', 'esc locks release src/index.ts'],
     handler: async (args) => {
+      const { cmdLocks } = await import('../commands/locks');
       await cmdLocks(args[0] ?? 'list', args[1]);
     },
   });
@@ -639,6 +634,7 @@ export function createDefaultDispatcher(): CliDispatcher {
       { name: 'role', type: 'string', description: 'reader, operator (default), or admin' },
     ],
     handler: async (args, opts) => {
+      const { cmdKey } = await import('../commands/key');
       await cmdKey(args, opts);
     },
   });
@@ -647,14 +643,15 @@ export function createDefaultDispatcher(): CliDispatcher {
     name: 'api',
     category: 'realtime',
     summary:
-      'Manage Esc API key authentication (set, generate, get, verify, list, revoke)',
-    usage: 'esc api <set|generate|get|verify|list|revoke> [args]',
+      'Manage Esc API key authentication (set, disconnect, generate, get, verify, list, revoke)',
+    usage: 'esc api <set|disconnect|generate|get|verify|list|revoke> [args]',
     options: [
       { name: 'name', type: 'string', description: 'Name identifier for generated key' },
       { name: 'role', type: 'string', description: 'reader, operator (default), or admin' },
     ],
     examples: [
       'esc api set <api-key>',
+      'esc api disconnect',
       'esc api generate',
       'esc api get',
       'esc api verify',
@@ -662,6 +659,7 @@ export function createDefaultDispatcher(): CliDispatcher {
       'esc api revoke <keyId>',
     ],
     handler: async (args, opts) => {
+      const { cmdApi } = await import('../commands/api');
       await cmdApi(args, opts);
     },
   });
@@ -681,6 +679,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     handler: async (args, opts) => {
       const rootArg = typeof opts['project-root'] === 'string' ? opts['project-root'] : undefined;
+      const { cmdAuth } = await import('../commands/auth');
       await cmdAuth(args, opts, rootArg);
     },
   });
@@ -706,6 +705,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     handler: async (args, opts) => {
       const rootArg = typeof opts['project-root'] === 'string' ? opts['project-root'] : undefined;
+      const { cmdBilling } = await import('../commands/billing');
       await cmdBilling(args, opts, rootArg);
     },
   });
@@ -721,6 +721,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc status', 'esc status --json'],
     handler: async (_args, opts) => {
+      const { cmdStatus } = await import('../commands/status');
       await cmdStatus({ json: Boolean(opts.json) });
     },
   });
@@ -732,6 +733,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc doctor',
     examples: ['esc doctor'],
     handler: async () => {
+      const { cmdDoctor } = await import('../commands/doctor');
       await cmdDoctor();
     },
   });
@@ -743,6 +745,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     usage: 'esc verify',
     examples: ['esc verify'],
     handler: async () => {
+      const { cmdVerify } = await import('../commands/verify');
       await cmdVerify();
     },
   });
@@ -762,6 +765,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc repair', 'esc repair --auto'],
     handler: async (_args, opts) => {
+      const { cmdRepair } = await import('../commands/repair');
       await cmdRepair({
         dryRun: Boolean(opts['dry-run']),
         auto: Boolean(opts.auto),
@@ -780,6 +784,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc drift', 'esc drift --json'],
     handler: async (_args, opts) => {
+      const { cmdDrift } = await import('../commands/drift');
       await cmdDrift({
         env: opts.env ? String(opts.env) : undefined,
         json: Boolean(opts.json),
@@ -802,6 +807,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc incident list', 'esc incident declare "Auth 500" --severity high'],
     handler: async (args, opts) => {
+      const { cmdIncident } = await import('../commands/incident');
       await cmdIncident(args[0] ?? 'list', args[1], {
         severity: opts.severity as any,
         services: opts.services ? String(opts.services) : undefined,
@@ -823,6 +829,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc config', 'esc config set noLlm true'],
     handler: async (args, opts) => {
+      const { cmdConfig } = await import('../commands/config-cmd');
       await cmdConfig(args, { json: Boolean(opts.json) });
     },
   });
@@ -837,6 +844,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc backup', 'esc backup -o .esc/database.sqlite.bak'],
     handler: async (_args, opts) => {
+      const { cmdBackup } = await import('../commands/backup');
       await cmdBackup({
         output: opts.output ? String(opts.output) : opts.o ? String(opts.o) : undefined,
       });
@@ -854,6 +862,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc migrate', 'esc migrate --dry-run'],
     handler: async (_args, opts) => {
+      const { cmdMigrate } = await import('../commands/migrate');
       await cmdMigrate({
         dryRun: Boolean(opts['dry-run']),
         force: Boolean(opts.force),
@@ -872,6 +881,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     examples: ['esc export --format json -o esc-export.json'],
     handler: async (_args, opts) => {
+      const { cmdExport } = await import('../commands/export');
       await cmdExport({
         format: opts.format as any,
         output: opts.output
@@ -910,6 +920,7 @@ export function createDefaultDispatcher(): CliDispatcher {
       'esc quality -o .esc/quality.json',
     ],
     handler: async (_args, opts) => {
+      const { cmdQuality } = await import('../commands/quality');
       await cmdQuality({
         json: Boolean(opts.json),
         output: opts.output
@@ -952,6 +963,7 @@ export function createDefaultDispatcher(): CliDispatcher {
     ],
     handler: async (args, opts) => {
       const rootArg = typeof opts['project-root'] === 'string' ? opts['project-root'] : undefined;
+      const { cmdGate } = await import('../commands/gate');
       await cmdGate(args, opts, rootArg);
     },
   });

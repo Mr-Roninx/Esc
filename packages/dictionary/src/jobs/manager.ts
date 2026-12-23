@@ -1,3 +1,4 @@
+import { currentBranch } from '../core/git'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
@@ -83,7 +84,7 @@ export class JobManager {
 
     if (this.ledger) {
       this.ledger.append({
-        branch: 'main',
+        branch: currentBranch(this.projectRoot) ?? 'unknown',
         commit: 'job-init',
         source: Source.Agent,
         confidence: Confidence.High,
@@ -126,7 +127,10 @@ export class JobManager {
           const activeClaims = this.db.getActiveClaims()
           const isStillActive = activeClaims.some((c: any) => c.id === t.claim_id)
           if (!isStillActive) {
-            this.db.db.prepare("UPDATE job_tasks SET status = 'pending', claim_id = NULL WHERE id = ?").run(t.id)
+            const freed = this.db.db
+              .prepare("UPDATE job_tasks SET status = 'pending', claim_id = NULL WHERE id = ? AND claim_id = ?")
+              .run(t.id, t.claim_id)
+            if (freed.changes === 0) continue // Another worker already took over this task
             this.db.db.prepare('DELETE FROM claims WHERE id = ?').run(t.claim_id)
             t.status = 'pending'
             t.claim_id = null
@@ -177,7 +181,7 @@ export class JobManager {
 
           if (this.ledger) {
             this.ledger.append({
-              branch: 'main',
+              branch: currentBranch(this.projectRoot) ?? 'unknown',
               commit: 'task-claim',
               source: Source.Agent,
               confidence: Confidence.High,
@@ -240,7 +244,7 @@ export class JobManager {
 
     if (this.ledger) {
       this.ledger.append({
-        branch: 'main',
+        branch: currentBranch(this.projectRoot) ?? 'unknown',
         commit: 'task-done',
         source: Source.Agent,
         confidence: Confidence.High,

@@ -16,6 +16,7 @@ npm-debug.log*
 .esc/audit.log
 .esc/audit.log.*
 .esc/billing-audit.jsonl
+.esc/usage-batches/
 .esc/cli-gate-audit.jsonl
 .esc/HEAD
 .esc/project.json

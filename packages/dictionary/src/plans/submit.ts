@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { PlanEvents, PlanStatus, Source } from './events'
 import { Graph } from '../graph'
+import { currentBranch } from '../core/git'
 import { generateUuid } from './uuid-utils'
 
 export const PlanSubmitSchema = z.object({
@@ -12,7 +13,7 @@ export const PlanSubmitSchema = z.object({
 export type PlanSubmitInput = z.infer<typeof PlanSubmitSchema>
 
 export class PlanSubmit {
-  constructor(private projection: any, private graph: Graph) {}
+  constructor(private projection: any, private graph: Graph, private projectRoot: string = process.cwd()) {}
 
   submit(input: PlanSubmitInput): { event: any; projection: any } {
     const validated = PlanSubmitSchema.parse(input)
@@ -22,19 +23,21 @@ export class PlanSubmit {
       planId = generateUuid().substring(0, 8)
     }
 
+    const branch = currentBranch(this.projectRoot) ?? 'unknown'
+
     // Create or update projection
     const projection = {
       planId,
       status: PlanStatus.Proposed,
       createdAt: Date.now(),
       lastUpdated: Date.now(),
-      branch: 'main',
+      branch,
       commit: '',
       tasks: new Map(),
     }
 
     // Create proposal event
-    const event = PlanEvents.propose(planId, 'main', '', Source.Agent)
+    const event = PlanEvents.propose(planId, branch, '', Source.Agent)
 
     // Update projection (and merge into existing store/projection if provided)
     const updatedProjection = {

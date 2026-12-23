@@ -26,6 +26,8 @@ export interface CommitInput {
   events?: Record<string, unknown>[]
   sourceCommit?: string
   scope?: string
+  /** The delta was just read from this store, so there is nothing to write back to it. */
+  alreadyStored?: boolean
 }
 
 export interface RevisionManifest {
@@ -44,6 +46,8 @@ export interface RevisionManifest {
   }[]
   previous_manifest_sha256: string | null
   integrity_algorithm: 'sha256'
+  /** Digest of the committed operation, so an interrupted commit can restore its receipt. */
+  payload_sha256?: string
 }
 
 export interface CommitResult {
@@ -56,6 +60,9 @@ export interface CommitResult {
   projectionStatus: 'healthy' | 'degraded'
   warnings?: string[]
 }
+
+/** How many full map copies stay in .esc/revisions. */
+export const KEPT_REVISIONS = 20
 
 export class GraphTransactionService {
   private static readonly commitQueues = new Map<string, Promise<unknown>>()
@@ -185,8 +192,203 @@ export class GraphTransactionService {
     }
   }
 
+  private safeOperationName(operationId: string): string {
+    return operationId.replace(/[^a-zA-Z0-9_-]/g, '_')
+  }
+
+  private operationReceiptPath(operationId: string): string {
+    return path.join(this.operationsDir, `${this.safeOperationName(operationId)}.json`)
+  }
+
+  /**
+   * Applies a revision already durable in revisions/ to the store, then points HEAD at it.
+   * Every step can be repeated, so recovery runs the same code after an interrupted commit.
+   */
+  private publishRevision(
+    manifest: RevisionManifest,
+    manifestSha256: string,
+    delta: CommitDelta,
+    payloadHash: string | undefined,
+    alreadyStored = false
+  ): CommitResult {
+    // Update JsonlStore (nodes, edges, claims, revision) BEFORE swapping HEAD
+    if (!alreadyStored) this.applyToStore(delta)
+
+    const changedNodes = (delta.upsertNodes?.length ?? 0) + (delta.deleteNodeIds?.length ?? 0)
+    const changedEdges = (delta.upsertEdges?.length ?? 0) + (delta.deleteEdgeIds?.length ?? 0)
+    const revisionId = `rev-${manifest.revision}`
+    const alreadyRecorded = this.store
+      .getRevisions()
+      .some((r) => r.id === revisionId && r.timestamp === manifest.created_at)
+    if (!alreadyRecorded) {
+      this.store.appendRevision({
+        id: revisionId,
+        gitCommit: manifest.source_commit ?? 'local',
+        timestamp: manifest.created_at,
+        changedNodeCount: changedNodes + changedEdges,
+      })
+    }
+
+    // Update SQLite projection metadata with parameterized query
+    let projectionStatus: 'healthy' | 'degraded' = 'healthy'
+    if (this.db) {
+      try {
+        this.db.db
+          .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('projection_revision', ?)")
+          .run(String(manifest.revision))
+      } catch {
+        projectionStatus = 'degraded'
+      }
+    }
+
+    const relativeManifest = `revisions/${String(manifest.revision).padStart(12, '0')}/manifest.json`
+    const result: CommitResult = {
+      status: 'committed',
+      revision: manifest.revision,
+      manifestSha256,
+      manifestPath: relativeManifest,
+      changedNodes,
+      changedEdges,
+      projectionStatus,
+    }
+
+    // Persist operation receipt atomically before HEAD swap
+    if (payloadHash) {
+      const receiptPath = this.operationReceiptPath(manifest.operation_id)
+      const opTmp = `${receiptPath}.${crypto.randomUUID()}.tmp`
+      fs.writeFileSync(opTmp, JSON.stringify({ payloadHash, result }, null, 2), 'utf-8')
+      fs.renameSync(opTmp, receiptPath)
+    }
+
+    // Atomic update of .esc/HEAD pointer (final linearization point)
+    const headTmp = path.join(this.escDir, `HEAD.${crypto.randomUUID()}.tmp`)
+    fs.writeFileSync(headTmp, relativeManifest, 'utf-8')
+    fs.renameSync(headTmp, this.headFile)
+    this.pruneOldRevisions(manifest.revision)
+
+    return result
+  }
+
+  private applyToStore(delta: CommitDelta): void {
+    if (delta.upsertNodes?.length) this.store.upsertNodes(delta.upsertNodes)
+    if (delta.deleteNodeIds?.length) this.store.deleteNodes(delta.deleteNodeIds)
+    if (delta.upsertEdges?.length) this.store.upsertEdges(delta.upsertEdges)
+    if (delta.deleteEdgeIds?.length) {
+      const toDelete: Array<{ from: string; to: string; kind: any }> = []
+      for (const id of delta.deleteEdgeIds) {
+        const [from, to, kind] = id.split('->')
+        if (from && to && kind) toDelete.push({ from, to, kind })
+      }
+      this.store.deleteEdges(toDelete)
+    }
+    if (delta.upsertClaims?.length) this.store.upsertClaims(delta.upsertClaims)
+    if (delta.deleteClaimIds?.length) this.store.deleteClaims(delta.deleteClaimIds)
+  }
+
+  /** Deletes map copies older than the newest KEPT_REVISIONS. Must run under the commit lock. */
+  private pruneOldRevisions(headRevision: number): void {
+    for (const name of fs.readdirSync(this.revisionsDir)) {
+      if (!/^\d{12}$/.test(name) || Number(name) > headRevision - KEPT_REVISIONS) continue
+      try {
+        fs.rmSync(path.join(this.revisionsDir, name), { recursive: true, maxRetries: 3 })
+      } catch (err) {
+        // The commit itself succeeded; the next one tries again
+        console.error(`[esc] Could not remove old map copy ${name}: ${(err as Error).message}`)
+      }
+    }
+  }
+
+  /** Reads an unpublished revision back, or returns null if it is not a complete child of HEAD. */
+  private readUnpublishedRevision(
+    revisionDir: string,
+    revision: number
+  ): { manifest: RevisionManifest; manifestSha256: string; delta: CommitDelta } | null {
+    const sha = (content: string) => crypto.createHash('sha256').update(content, 'utf-8').digest('hex')
+    try {
+      const manifestRaw = fs.readFileSync(path.join(revisionDir, 'manifest.json'), 'utf-8')
+      const manifest = JSON.parse(manifestRaw) as RevisionManifest
+      const headPath = fs.existsSync(this.headFile)
+        ? path.join(this.escDir, fs.readFileSync(this.headFile, 'utf-8').trim())
+        : null
+      const headSha = headPath && fs.existsSync(headPath) ? sha(fs.readFileSync(headPath, 'utf-8')) : null
+      if (
+        manifest.revision !== revision ||
+        manifest.parent_revision !== revision - 1 ||
+        manifest.previous_manifest_sha256 !== headSha
+      ) {
+        return null
+      }
+
+      const contents = new Map<string, string>()
+      for (const name of ['delta.jsonl', 'events.jsonl']) {
+        const content = fs.readFileSync(path.join(revisionDir, name), 'utf-8')
+        if (manifest.record_files.find((r) => r.path === name)?.sha256 !== sha(content)) return null
+        contents.set(name, content)
+      }
+
+      const delta: Required<CommitDelta> = {
+        upsertNodes: [],
+        deleteNodeIds: [],
+        upsertEdges: [],
+        deleteEdgeIds: [],
+        upsertClaims: [],
+        deleteClaimIds: [],
+      }
+      for (const line of contents.get('delta.jsonl')!.split('\n')) {
+        if (!line) continue
+        const entry = JSON.parse(line)
+        switch (entry.action) {
+          case 'upsert_node': delta.upsertNodes.push(entry.record); break
+          case 'delete_node': delta.deleteNodeIds.push(entry.id); break
+          case 'upsert_edge': delta.upsertEdges.push(entry.record); break
+          case 'delete_edge': delta.deleteEdgeIds.push(entry.id); break
+          case 'upsert_claim': delta.upsertClaims.push(entry.record); break
+          case 'delete_claim': delta.deleteClaimIds.push(entry.id); break
+          default: return null
+        }
+      }
+      return { manifest, manifestSha256: sha(manifestRaw), delta }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * If a commit stopped after its revision was saved but before HEAD moved, finishes it.
+   * Must run under the commit lock. An incomplete revision is set aside, never deleted.
+   */
+  private finishInterruptedCommit(): void {
+    const revision = this.getCurrentRevision() + 1
+    const padded = String(revision).padStart(12, '0')
+    const revisionDir = path.join(this.revisionsDir, padded)
+    if (!fs.existsSync(revisionDir)) return
+
+    const saved = this.readUnpublishedRevision(revisionDir, revision)
+    if (saved) {
+      this.publishRevision(saved.manifest, saved.manifestSha256, saved.delta, saved.manifest.payload_sha256)
+      return
+    }
+    const asideDir = path.join(this.escDir, 'incomplete-revisions')
+    fs.mkdirSync(asideDir, { recursive: true })
+    const aside = path.join(asideDir, `${padded}-${crypto.randomUUID()}`)
+    fs.renameSync(revisionDir, aside)
+    console.error(`[esc] Revision ${revision} was incomplete and has been moved to ${aside}`)
+  }
+
+  /**
+   * Finishes any interrupted commit and returns the current revision. Call it before computing a
+   * delta, so the delta and its expected revision both include the recovered commit.
+   */
+  public async recoverInterruptedCommit(): Promise<number> {
+    return this.withCommitLock(async () => {
+      this.finishInterruptedCommit()
+      return this.getCurrentRevision()
+    })
+  }
+
   public async commit(input: CommitInput): Promise<CommitResult> {
     return this.withCommitLock(async () => {
+      this.finishInterruptedCommit()
       const currentRevision = this.getCurrentRevision()
 
       // 1. Operation idempotency check (must precede revision check so retries return identical cached result)
@@ -197,8 +399,8 @@ export class GraphTransactionService {
         scope: input.scope ?? 'main',
       })
 
-      const safeOpName = input.operationId.replace(/[^a-zA-Z0-9_-]/g, '_')
-      const opFilePath = path.join(this.operationsDir, `${safeOpName}.json`)
+      const safeOpName = this.safeOperationName(input.operationId)
+      const opFilePath = this.operationReceiptPath(input.operationId)
       if (fs.existsSync(opFilePath)) {
         let opRecord: any
         try {
@@ -229,31 +431,25 @@ export class GraphTransactionService {
       try {
         // 3. Write delta.jsonl
         const deltaLines: string[] = []
-        let changedNodes = 0
-        let changedEdges = 0
 
         if (input.delta.upsertNodes) {
           for (const n of input.delta.upsertNodes) {
             deltaLines.push(JSON.stringify({ action: 'upsert_node', record: n }))
-            changedNodes++
           }
         }
         if (input.delta.deleteNodeIds) {
           for (const id of input.delta.deleteNodeIds) {
             deltaLines.push(JSON.stringify({ action: 'delete_node', id }))
-            changedNodes++
           }
         }
         if (input.delta.upsertEdges) {
           for (const e of input.delta.upsertEdges) {
             deltaLines.push(JSON.stringify({ action: 'upsert_edge', record: e }))
-            changedEdges++
           }
         }
         if (input.delta.deleteEdgeIds) {
           for (const id of input.delta.deleteEdgeIds) {
             deltaLines.push(JSON.stringify({ action: 'delete_edge', id }))
-            changedEdges++
           }
         }
         if (input.delta.upsertClaims) {
@@ -313,6 +509,7 @@ export class GraphTransactionService {
           ],
           previous_manifest_sha256: parentManifestSha,
           integrity_algorithm: 'sha256',
+          payload_sha256: payloadHash,
         }
 
         const manifestContent = JSON.stringify(manifest, null, 2)
@@ -326,70 +523,8 @@ export class GraphTransactionService {
         }
         fs.renameSync(stageDir, targetRevDir)
 
-        // 8. Update JsonlStore (nodes, edges, claims, revision) BEFORE swapping HEAD
-        if (input.delta.upsertNodes && input.delta.upsertNodes.length > 0) {
-          this.store.upsertNodes(input.delta.upsertNodes)
-        }
-        if (input.delta.deleteNodeIds && input.delta.deleteNodeIds.length > 0) {
-          this.store.deleteNodes(input.delta.deleteNodeIds)
-        }
-        if (input.delta.upsertEdges && input.delta.upsertEdges.length > 0) {
-          this.store.upsertEdges(input.delta.upsertEdges)
-        }
-        if (input.delta.deleteEdgeIds && input.delta.deleteEdgeIds.length > 0) {
-          const toDelete: Array<{ from: string; to: string; kind: any }> = []
-          for (const id of input.delta.deleteEdgeIds) {
-            const [from, to, kind] = id.split('->')
-            if (from && to && kind) toDelete.push({ from, to, kind })
-          }
-          this.store.deleteEdges(toDelete)
-        }
-        if (input.delta.upsertClaims && input.delta.upsertClaims.length > 0) {
-          this.store.upsertClaims(input.delta.upsertClaims)
-        }
-        if (input.delta.deleteClaimIds && input.delta.deleteClaimIds.length > 0) {
-          this.store.deleteClaims(input.delta.deleteClaimIds)
-        }
-
-        this.store.appendRevision({
-          id: `rev-${nextRevision}`,
-          gitCommit: input.sourceCommit ?? 'local',
-          timestamp: manifest.created_at,
-          changedNodeCount: changedNodes + changedEdges,
-        })
-
-        // 9. Update SQLite projection metadata with parameterized query
-        let projectionStatus: 'healthy' | 'degraded' = 'healthy'
-        if (this.db) {
-          try {
-            this.db.db
-              .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('projection_revision', ?)")
-              .run(String(nextRevision))
-          } catch {
-            projectionStatus = 'degraded'
-          }
-        }
-
-        const relativeManifest = `revisions/${paddedRev}/manifest.json`
-        const result: CommitResult = {
-          status: 'committed',
-          revision: nextRevision,
-          manifestSha256,
-          manifestPath: relativeManifest,
-          changedNodes,
-          changedEdges,
-          projectionStatus,
-        }
-
-        // 10. Persist operation receipt atomically before HEAD swap
-        const opTmp = `${opFilePath}.${crypto.randomUUID()}.tmp`
-        fs.writeFileSync(opTmp, JSON.stringify({ payloadHash, result }, null, 2), 'utf-8')
-        fs.renameSync(opTmp, opFilePath)
-
-        // 11. Atomic update of .esc/HEAD pointer (final linearization point)
-        const headTmp = path.join(this.escDir, `HEAD.${crypto.randomUUID()}.tmp`)
-        fs.writeFileSync(headTmp, relativeManifest, 'utf-8')
-        fs.renameSync(headTmp, this.headFile)
+        // 8-11. Apply the durable revision and publish HEAD
+        const result = this.publishRevision(manifest, manifestSha256, input.delta, payloadHash, input.alreadyStored)
 
         return result
       } finally {

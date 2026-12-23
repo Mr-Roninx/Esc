@@ -21,6 +21,11 @@ import { FileNode, SymbolNode, RouteNode, DatastoreNode, ConfigNode, FlowNode, i
 import { AdapterRegistry } from '../adapters/registry'
 import { FileDescriptor } from '../adapters/types'
 import { ArchitectureRuleEngine } from '../rules/engine'
+import { SavedByFile } from '../core/file-cache'
+import { Projection } from '../store/projection'
+import { codeSymbols } from '../link/code'
+import { hasCurrentUsageLinks, UsageLinker } from '../link/usage-linker'
+import { fileWords } from '../retrieval/words'
 
 export interface PipelineOptions {
   projectRoot: string
@@ -51,6 +56,18 @@ export interface PipelineResult {
   }
 }
 
+/** Login checks and screens. They are kept per file, because an update reads only the files that changed. */
+interface FoundInFile {
+  auth: AuthSignal[]
+  ui: UIComponentInfo[]
+}
+const foundInFiles = (root: string) => new SavedByFile<FoundInFile>(root, 'screens', 2)
+
+/** False when the project was last mapped by an older version, so it needs one more sync. */
+export function isMapCurrent(root: string): boolean {
+  return hasCurrentUsageLinks(root) && fileWords(root).load() !== null && foundInFiles(root).load() !== null
+}
+
 export class Pipeline {
   private readonly root: string
   private readonly store: JsonlStore
@@ -67,8 +84,7 @@ export class Pipeline {
   private preRunNodeIds = new Set<string>()
   private preRunEdgeKeys = new Set<string>()
   private extractedFlowDetails = new Map<string, { file: string; line: number; steps: any[] }>()
-  private extractedAuthByFile = new Map<string, AuthSignal[]>()
-  private extractedUiByFile = new Map<string, UIComponentInfo[]>()
+  private foundInFile = new Map<string, FoundInFile>()
 
   constructor(options: PipelineOptions) {
     this.root = path.resolve(options.projectRoot)
@@ -312,7 +328,24 @@ export class Pipeline {
   }
 
   private async stageParse(scanResult: ScanResult): Promise<StageResult> {
-    const toProcess = [...scanResult.added, ...scanResult.modified]
+    this.indexedFilePaths = new Set(this.store.getNodes<FileNode>('file').map((file) => file.path.replace(/\\/g, '/')))
+    const saved = foundInFiles(this.root).load()
+    // Mapped by an older version, or the cache was deleted: read every file once
+    const toProcess = saved
+      ? [...scanResult.added, ...scanResult.modified]
+      : this.store.getNodes('file').filter(isFileNode).map((file) => file.path)
+    this.foundInFile = new Map(Object.entries(saved ?? {}).map(([file, { value }]) => [file, value]))
+    for (const file of scanResult.deleted) this.foundInFile.delete(file)
+    const result = await this.parseFiles(toProcess)
+    if (!saved || toProcess.length + scanResult.deleted.length > 0) {
+      foundInFiles(this.root).save(
+        Object.fromEntries([...this.foundInFile].map(([file, value]) => [file, { hash: '', value }]))
+      )
+    }
+    return result
+  }
+
+  private async parseFiles(toProcess: string[]): Promise<StageResult> {
     let processed = 0
     const errors: string[] = []
 
@@ -512,14 +545,14 @@ export class Pipeline {
           // Extract auth signals
           const authSignals = await extractAuthSignals(fullPath)
           if (authSignals.length > 0) {
-            this.extractedAuthByFile.set(relPath, authSignals)
+            this.foundIn(relPath).auth.push(...authSignals)
           }
 
           // Extract UI components & triggers
           if (/\.(tsx|jsx)$/.test(normRel)) {
             const uiComponents = await extractUIElements(fullPath)
             if (uiComponents.length > 0) {
-              this.extractedUiByFile.set(relPath, uiComponents)
+              this.foundIn(relPath).ui.push(...uiComponents)
             }
           }
         } catch (err) {
@@ -545,20 +578,7 @@ export class Pipeline {
             }
 
             // Symbols
-            for (const sym of parsedPy.symbols) {
-              const symbolNode: SymbolNode = {
-                kind: 'symbol',
-                id: `symbol:${relPath}#${sym.name}`,
-                name: sym.name,
-                symbolKind: sym.kind as SymbolNode['symbolKind'],
-                signature: sym.signature,
-                file: relPath,
-                startLine: sym.startLine,
-                endLine: sym.endLine,
-                source: 'parsed',
-              }
-              nodesToUpsert.push(symbolNode)
-            }
+            nodesToUpsert.push(...codeSymbols(normRel, fs.readFileSync(fullPath, 'utf-8')))
 
             // Routes
             for (const route of parsedPy.routes) {
@@ -629,16 +649,6 @@ export class Pipeline {
               }
             }
 
-            // Calls
-            for (const call of parsedPy.calls) {
-              edgesToUpsert.push({
-                from: `file:${relPath}`,
-                to: `symbol:${call.callee}`,
-                kind: 'calls',
-                source: 'parsed',
-                resolved: false,
-              })
-            }
           }
         } catch (err) {
           errors.push(`Python parse failed for ${relPath}: ${err instanceof Error ? err.message : String(err)}`)
@@ -756,12 +766,10 @@ export class Pipeline {
           if (fileUpdated) nodesToUpsert.push(fileNode)
         }
         if (adapterResult.authSignals && adapterResult.authSignals.length > 0) {
-          const prevSignals = this.extractedAuthByFile.get(relPath) ?? []
-          this.extractedAuthByFile.set(relPath, [...prevSignals, ...(adapterResult.authSignals as AuthSignal[])])
+          this.foundIn(relPath).auth.push(...(adapterResult.authSignals as AuthSignal[]))
         }
         if (adapterResult.uiComponents && adapterResult.uiComponents.length > 0) {
-          const prevUi = this.extractedUiByFile.get(relPath) ?? []
-          this.extractedUiByFile.set(relPath, [...prevUi, ...adapterResult.uiComponents])
+          this.foundIn(relPath).ui.push(...adapterResult.uiComponents)
         }
       } catch (err) {
         errors.push(`Adapter extraction failed for ${relPath}: ${err instanceof Error ? err.message : String(err)}`)
@@ -1024,9 +1032,37 @@ export class Pipeline {
     return resolvedCount
   }
 
+  /** Links functions to the functions they use. */
+  private linkUsages(files: FileNode[]): void {
+    this.indexedFilePaths = new Set(files.map((file) => file.path.replace(/\\/g, '/')))
+    const linker = new UsageLinker(
+      this.root,
+      this.store,
+      (source, fromFile) => this.resolveImport(source, fromFile),
+      (source, fromFile) => this.resolveImportTargets(source, fromFile)
+    )
+    const { added, removed } = linker.link()
+
+    // Links kept from an earlier run can point to a function that has since moved or gone
+    const symbolIds = new Set(this.store.getNodes('symbol').map((symbol) => symbol.id))
+    const stale = this.store
+      .getEdges('calls')
+      .filter((edge) => edge.resolved && edge.to.startsWith('symbol:') && edge.to.includes('#') && !symbolIds.has(edge.to))
+    this.store.deleteEdges(stale)
+    removed.push(...stale)
+
+    for (const [edges, action] of [[added, 'added'], [removed, 'removed']] as const) {
+      for (const edge of edges) {
+        this.changedEdgeRecords.set(`${edge.from}->${edge.to}->${edge.kind}`, { action, kind: edge.kind })
+      }
+    }
+  }
+
   private async stageLink(): Promise<StageResult> {
     const resolvedCrossLinks = this.resolveCrossLayerLinks()
     const files = this.store.getNodes('file')
+    this.linkUsages(files.filter(isFileNode))
+    fileWords(this.root).refresh(files.filter(isFileNode))
 
     // 1. Build reverse dependency graph (importedBy)
     const importedByMap = new Map<string, string[]>()
@@ -1178,7 +1214,14 @@ export class Pipeline {
     }
 
     // Synchronize canonical JsonlStore projection into SQLite DB
-    this.syncToSqlite(nodes, edges)
+    try {
+      this.syncToSqlite(nodes, edges)
+    } catch (err) {
+      // The map itself is saved. The database is a copy of it that the next run writes again
+      const reason = err instanceof Error ? err.message : String(err)
+      errors.push(`Database update failed: ${reason}`)
+      console.error(`[esc] The database could not be updated: ${reason}. Run \`esc rebuild\` to write it again.`)
+    }
 
     const changedTotal = this.changedNodeIds.size + this.changedEdgeRecords.size
     const revisionId = `rev-${Date.now().toString(36)}`
@@ -1230,8 +1273,7 @@ export class Pipeline {
     const relSet = new Set(relPaths)
     const fileNodeIdSet = new Set<string>()
     for (const relPath of relPaths) {
-      this.extractedAuthByFile.delete(relPath)
-      this.extractedUiByFile.delete(relPath)
+      this.foundInFile.delete(relPath)
       fileNodeIdSet.add(`file:${relPath}`)
     }
 
@@ -1357,210 +1399,218 @@ export class Pipeline {
     return { layer: 'backend', z: 2 }
   }
 
+  /** Brings the database in line with the map. */
   private syncToSqlite(nodes: any[], edges: any[]): void {
-    try {
-      const tx = this.db.db.transaction(() => {
-        for (const table of ['files', 'symbols', 'routes', 'models', 'auth_signals', 'env_vars', 'edges', 'flow_definitions', 'graph_nodes_3d', 'graph_edges_3d', 'architecture_rules']) {
-          this.db.db.prepare(`DELETE FROM ${table}`).run()
-        }
+    const out = new Projection()
+    const routesForMatching: Array<{ method: string; path: string }> = []
+    const insertedFilePaths = new Set<string>()
+    const node3DIds = new Set<string>()
+    const routeFileById = new Map<string, string>()
+    const modelFileById = new Map<string, string>()
+    for (const edge of edges) {
+      if (edge.kind === 'exposes' && edge.from.startsWith('file:')) {
+        routeFileById.set(edge.to, edge.from.slice(5).replace(/\\/g, '/'))
+      } else if (edge.kind === 'writes' && edge.from.startsWith('file:')) {
+        modelFileById.set(edge.to, edge.from.slice(5).replace(/\\/g, '/'))
+      }
+    }
 
-        const routesForMatching: Array<{ method: string; path: string }> = []
-        const insertedFilePaths = new Set<string>()
-        const node3DIds = new Set<string>()
-        const routeFileById = new Map<string, string>()
-        const modelFileById = new Map<string, string>()
-        for (const edge of edges) {
-          if (edge.kind === 'exposes' && edge.from.startsWith('file:')) {
-            routeFileById.set(edge.to, edge.from.slice(5).replace(/\\/g, '/'))
-          } else if (edge.kind === 'writes' && edge.from.startsWith('file:')) {
-            modelFileById.set(edge.to, edge.from.slice(5).replace(/\\/g, '/'))
-          }
+    // Deduplicate datastore vs table projections for the same (name, schemaFile)
+    const bestModelByKey = new Map<string, { node: any; schemaFile: string; colCount: number }>()
+    for (const node of nodes) {
+      if (node.kind === 'datastore' || node.kind === 'table') {
+        const rawSchema = String(node.schemaReference || '').replace(/\\/g, '/')
+        const schemaFile = (rawSchema || modelFileById.get(node.id) || '').replace(/\\/g, '/')
+        const key = `${String(node.name || '').toLowerCase()}::${schemaFile}`
+        const colCount = Array.isArray(node.columns) ? node.columns.length : 0
+        const prev = bestModelByKey.get(key)
+        if (!prev || colCount > prev.colCount || (colCount === prev.colCount && node.kind === 'table')) {
+          bestModelByKey.set(key, { node, schemaFile, colCount })
         }
+      }
+    }
 
-        // Deduplicate datastore vs table projections for the same (name, schemaFile)
-        const bestModelByKey = new Map<string, { node: any; schemaFile: string; colCount: number }>()
-        for (const node of nodes) {
-          if (node.kind === 'datastore' || node.kind === 'table') {
-            const rawSchema = String(node.schemaReference || '').replace(/\\/g, '/')
-            const schemaFile = (rawSchema || modelFileById.get(node.id) || '').replace(/\\/g, '/')
-            const key = `${String(node.name || '').toLowerCase()}::${schemaFile}`
-            const colCount = Array.isArray(node.columns) ? node.columns.length : 0
-            const prev = bestModelByKey.get(key)
-            if (!prev || colCount > prev.colCount || (colCount === prev.colCount && node.kind === 'table')) {
-              bestModelByKey.set(key, { node, schemaFile, colCount })
-            }
-          }
+    const insertNode3DTracked = (
+      id: string,
+      layer: string,
+      type: string,
+      label: string,
+      x: number,
+      y: number,
+      z: number,
+      file: string,
+      line: number,
+      metadata: Record<string, unknown>
+    ) => {
+      node3DIds.add(id)
+      out.addNode3D(id, layer, type, label, x, y, z, file, line, metadata)
+    }
+
+    // Pass 1: Insert all File rows + File 3D nodes first
+    for (const node of nodes) {
+      if (node.kind === 'file') {
+        const normPath = String(node.path || '').replace(/\\/g, '/')
+        if (!normPath) continue
+        insertedFilePaths.add(normPath)
+        out.add('files', normPath, node.hash || '', node.size || 0, 'indexed')
+        const contentSummary = `${normPath} ${node.purpose?.text || ''} ${(node.exports || []).map((e: any) => e.name).join(' ')}`.trim()
+        out.addCard({ id: node.id, type: 'file', title: path.basename(normPath), content: contentSummary, hash: node.hash || '', confidence: 1 })
+        const c = this.deterministicCoords(node.id)
+        const l = this.classify3DLayer(normPath)
+        insertNode3DTracked(node.id, l.layer, 'file', normPath, c.x, c.y, l.z, normPath, 0, { language: node.language })
+      }
+    }
+
+    // Pass 2: Insert symbols, routes, models, configs, components, flows, decisions
+    const insertedModelKeys = new Set<string>()
+    for (const node of nodes) {
+      if (node.kind === 'file') {
+        continue
+      } else if (node.kind === 'symbol') {
+        const symFile = String(node.file || '').replace(/\\/g, '/')
+        if (symFile && insertedFilePaths.has(symFile)) {
+          out.add('symbols', symFile, node.name || '', node.symbolKind || 'function', node.signature || '', node.startLine || 0, node.endLine || 0, '')
         }
-
-        const insertNode3DTracked = (
-          id: string,
-          layer: string,
-          type: string,
-          label: string,
-          x: number,
-          y: number,
-          z: number,
-          file: string,
-          line: number,
-          metadata: Record<string, unknown>
-        ) => {
-          node3DIds.add(id)
-          this.db.insertNode3D(id, layer, type, label, x, y, z, file, line, metadata)
+        const c = this.deterministicCoords(node.id)
+        const l = this.classify3DLayer(symFile)
+        insertNode3DTracked(node.id, l.layer, 'service', node.name || node.id, c.x, c.y, l.z, symFile, node.startLine || 0, { kind: node.symbolKind })
+      } else if (node.kind === 'route') {
+        const rawHandler = String(node.handler || '').replace(/\\/g, '/')
+        const routeFile = routeFileById.get(node.id) ?? (insertedFilePaths.has(rawHandler) ? rawHandler : '')
+        routesForMatching.push({ method: node.method || 'GET', path: node.path || '/' })
+        if (routeFile && insertedFilePaths.has(routeFile)) {
+          out.add('routes', node.method || 'GET', node.path || '/', routeFile, node.handler || 'handler', node.auth || 'unknown', 0)
         }
-
-        // Pass 1: Insert all File rows + File 3D nodes first
-        for (const node of nodes) {
-          if (node.kind === 'file') {
-            const normPath = String(node.path || '').replace(/\\/g, '/')
-            if (!normPath) continue
-            insertedFilePaths.add(normPath)
-            this.db.insertFile(node.hash || '', normPath, node.size || 0, Date.now(), 'indexed')
-            const contentSummary = `${normPath} ${node.purpose?.text || ''} ${(node.exports || []).map((e: any) => e.name).join(' ')}`.trim()
-            this.db.insertCard(node.id, 'file', path.basename(normPath), contentSummary, node.hash || '', 1.0)
-            const c = this.deterministicCoords(node.id)
-            const l = this.classify3DLayer(normPath)
-            insertNode3DTracked(node.id, l.layer, 'file', normPath, c.x, c.y, l.z, normPath, 0, { language: node.language })
-          }
+        out.addCard({
+          id: node.id,
+          type: 'route',
+          title: `${node.method || 'GET'} ${node.path || '/'}`,
+          content: `${node.method || 'GET'} ${node.path || '/'} ${routeFile} ${node.auth || 'unknown'}`.trim(),
+          hash: routeFile || node.id,
+          confidence: 0.9,
+        })
+        const c = this.deterministicCoords(node.id)
+        insertNode3DTracked(node.id, 'api', 'route', `${node.method} ${node.path}`, c.x, c.y, 1, routeFile || rawHandler, 0, { auth: node.auth })
+      } else if (node.kind === 'datastore' || node.kind === 'table') {
+        const rawSchema = String(node.schemaReference || '').replace(/\\/g, '/')
+        const schemaFile = (rawSchema && insertedFilePaths.has(rawSchema) ? rawSchema : modelFileById.get(node.id)) ?? ''
+        const dedupeKey = `${String(node.name || '').toLowerCase()}::${schemaFile}`
+        const best = bestModelByKey.get(dedupeKey)
+        if (schemaFile && insertedFilePaths.has(schemaFile) && (!best || best.node.id === node.id) && !insertedModelKeys.has(dedupeKey)) {
+          insertedModelKeys.add(dedupeKey)
+          out.add('models', node.name || '', schemaFile, JSON.stringify([node.name]), JSON.stringify(node.columns || []), null)
         }
-
-        // Pass 2: Insert symbols, routes, models, configs, components, flows, decisions
-        const insertedModelKeys = new Set<string>()
-        for (const node of nodes) {
-          if (node.kind === 'file') {
-            continue
-          } else if (node.kind === 'symbol') {
-            const symFile = String(node.file || '').replace(/\\/g, '/')
-            if (symFile && insertedFilePaths.has(symFile)) {
-              this.db.insertSymbol(symFile, node.name || '', node.symbolKind || 'function', node.signature || '', node.startLine || 0, node.endLine || 0, '')
-            }
-            const c = this.deterministicCoords(node.id)
-            const l = this.classify3DLayer(symFile)
-            insertNode3DTracked(node.id, l.layer, 'service', node.name || node.id, c.x, c.y, l.z, symFile, node.startLine || 0, { kind: node.symbolKind })
-          } else if (node.kind === 'route') {
-            const rawHandler = String(node.handler || '').replace(/\\/g, '/')
-            const routeFile = routeFileById.get(node.id) ?? (insertedFilePaths.has(rawHandler) ? rawHandler : '')
-            routesForMatching.push({ method: node.method || 'GET', path: node.path || '/' })
-            if (routeFile && insertedFilePaths.has(routeFile)) {
-              this.db.insertRoute(node.method || 'GET', node.path || '/', routeFile, node.handler || 'handler', node.auth || 'unknown', 0)
-            }
-            this.db.insertCard(node.id, 'route', `${node.method || 'GET'} ${node.path || '/'}`, `${node.method || 'GET'} ${node.path || '/'} ${routeFile} ${node.auth || 'unknown'}`.trim(), routeFile || node.id, 0.9)
-            const c = this.deterministicCoords(node.id)
-            insertNode3DTracked(node.id, 'api', 'route', `${node.method} ${node.path}`, c.x, c.y, 1, routeFile || rawHandler, 0, { auth: node.auth })
-          } else if (node.kind === 'datastore' || node.kind === 'table') {
-            const rawSchema = String(node.schemaReference || '').replace(/\\/g, '/')
-            const schemaFile = (rawSchema && insertedFilePaths.has(rawSchema) ? rawSchema : modelFileById.get(node.id)) ?? ''
-            const dedupeKey = `${String(node.name || '').toLowerCase()}::${schemaFile}`
-            const best = bestModelByKey.get(dedupeKey)
-            if (schemaFile && insertedFilePaths.has(schemaFile) && (!best || best.node.id === node.id) && !insertedModelKeys.has(dedupeKey)) {
-              insertedModelKeys.add(dedupeKey)
-              this.db.insertModel(node.name || '', schemaFile, JSON.stringify([node.name]), JSON.stringify(node.columns || []), null)
-            }
-            this.db.insertCard(node.id, 'model', node.name || node.id, `${node.name || ''} model table ${schemaFile}`.trim(), schemaFile || node.id, 0.9)
-            const c = this.deterministicCoords(node.id)
-            insertNode3DTracked(node.id, 'backend', 'model', node.name || node.id, c.x, c.y, 2, schemaFile || rawSchema, 0, {})
-          } else if (node.kind === 'config') {
-            this.db.upsertEnvVar(node.name || '', String(node.sourceFile || '').replace(/\\/g, '/'), 'code', 0)
-          } else if (node.kind === 'component' || node.kind === 'page') {
-            const c = this.deterministicCoords(node.id)
-            insertNode3DTracked(node.id, 'frontend', node.kind, node.name || node.routePath || node.id, c.x, c.y, 0, String(node.file || '').replace(/\\/g, '/'), 0, {})
-          } else if (node.kind === 'flow') {
-            const detail = this.extractedFlowDetails.get(node.id)
-            const derivedFile = node.id.startsWith('flow:') ? node.id.slice(5).split(':')[0] : ''
-            const flowFile = String(detail?.file || node.file || derivedFile).replace(/\\/g, '/')
-            const lineNum = detail?.line ?? node.line ?? 0
-            const steps = detail?.steps ?? node.detailedSteps ?? (node.steps || []).map((label: string, idx: number) => ({ id: `${node.id}-s${idx}`, type: 'action', label }))
-            const mermaid = ['flowchart TD', ...steps.map((s: any, idx: number) => `  N${idx}["${String(s.label || s).replace(/"/g, "'")}"]`)].join('\n')
-            if (flowFile && insertedFilePaths.has(flowFile)) {
-              this.db.saveFlow(node.id, node.name, node.trigger || node.name, flowFile, lineNum, mermaid, steps)
-            }
-            const c = this.deterministicCoords(node.id)
-            const l = flowFile ? this.classify3DLayer(flowFile) : { layer: 'backend' as const, z: 2 as const }
-            insertNode3DTracked(node.id, l.layer, 'flow', `Flow: ${node.name}`, c.x, c.y, l.z, flowFile, lineNum, {})
-          } else if (node.kind === 'decision') {
-            const c = this.deterministicCoords(node.id)
-            const linkedTarget = Array.isArray(node.linkedNodes) ? node.linkedNodes[0] : ''
-            const decLayer = linkedTarget?.startsWith('route:')
-              ? { layer: 'api' as const, z: 1 as const }
-              : linkedTarget?.startsWith('component:') || linkedTarget?.startsWith('page:')
-                ? { layer: 'frontend' as const, z: 0 as const }
-                : linkedTarget?.startsWith('file:')
-                  ? this.classify3DLayer(linkedTarget.slice(5))
-                  : { layer: 'backend' as const, z: 2 as const }
-            insertNode3DTracked(node.id, decLayer.layer, 'decision', node.text || node.id, c.x, c.y, decLayer.z, '', 0, { status: node.status })
-          }
+        out.addCard({
+          id: node.id,
+          type: 'model',
+          title: node.name || node.id,
+          content: `${node.name || ''} model table ${schemaFile}`.trim(),
+          hash: schemaFile || node.id,
+          confidence: 0.9,
+        })
+        const c = this.deterministicCoords(node.id)
+        insertNode3DTracked(node.id, 'backend', 'model', node.name || node.id, c.x, c.y, 2, schemaFile || rawSchema, 0, {})
+      } else if (node.kind === 'config') {
+        out.add('env_vars', node.name || '', String(node.sourceFile || '').replace(/\\/g, '/'), 'code', 0)
+      } else if (node.kind === 'component' || node.kind === 'page') {
+        const c = this.deterministicCoords(node.id)
+        insertNode3DTracked(node.id, 'frontend', node.kind, node.name || node.routePath || node.id, c.x, c.y, 0, String(node.file || '').replace(/\\/g, '/'), 0, {})
+      } else if (node.kind === 'flow') {
+        const detail = this.extractedFlowDetails.get(node.id)
+        const derivedFile = node.id.startsWith('flow:') ? node.id.slice(5).split(':')[0] : ''
+        const flowFile = String(detail?.file || node.file || derivedFile).replace(/\\/g, '/')
+        const lineNum = detail?.line ?? node.line ?? 0
+        const steps = detail?.steps ?? node.detailedSteps ?? (node.steps || []).map((label: string, idx: number) => ({ id: `${node.id}-s${idx}`, type: 'action', label }))
+        const mermaid = ['flowchart TD', ...steps.map((s: any, idx: number) => `  N${idx}["${String(s.label || s).replace(/"/g, "'")}"]`)].join('\n')
+        if (flowFile && insertedFilePaths.has(flowFile)) {
+          out.add('flow_definitions', node.id, node.name, node.trigger || node.name, flowFile, lineNum, mermaid, JSON.stringify(steps))
         }
+        const c = this.deterministicCoords(node.id)
+        const l = flowFile ? this.classify3DLayer(flowFile) : { layer: 'backend' as const, z: 2 as const }
+        insertNode3DTracked(node.id, l.layer, 'flow', `Flow: ${node.name}`, c.x, c.y, l.z, flowFile, lineNum, {})
+      } else if (node.kind === 'decision') {
+        const c = this.deterministicCoords(node.id)
+        const linkedTarget = Array.isArray(node.linkedNodes) ? node.linkedNodes[0] : ''
+        const decLayer = linkedTarget?.startsWith('route:')
+          ? { layer: 'api' as const, z: 1 as const }
+          : linkedTarget?.startsWith('component:') || linkedTarget?.startsWith('page:')
+            ? { layer: 'frontend' as const, z: 0 as const }
+            : linkedTarget?.startsWith('file:')
+              ? this.classify3DLayer(linkedTarget.slice(5))
+              : { layer: 'backend' as const, z: 2 as const }
+        insertNode3DTracked(node.id, decLayer.layer, 'decision', node.text || node.id, c.x, c.y, decLayer.z, '', 0, { status: node.status })
+      }
+    }
 
-        // Sync configured architecture rules into SQLite
-        const ruleEngine = new ArchitectureRuleEngine(this.root, this.store)
-        for (const r of ruleEngine.getConfiguredRules()) {
-          this.db.insertArchitectureRule({
-            id: r.id,
-            ruleId: r.id,
-            severity: r.severity ?? 'error',
-            title: r.id,
-            description: r.description ?? '',
-            patternType: r.type ?? (r.from && r.forbid ? 'forbidden_import' : 'custom'),
-            spec: { from: r.from, forbid: r.forbid, method: r.method, pathPattern: r.pathPattern, requireAuth: r.requireAuth },
-            exceptions: r.exceptions ?? [],
-          })
+    // Sync configured architecture rules into SQLite
+    const ruleEngine = new ArchitectureRuleEngine(this.root, this.store)
+    for (const r of ruleEngine.getConfiguredRules()) {
+      const pattern = r.type ?? (r.from && r.forbid ? 'forbidden_import' : 'custom')
+      const spec = { from: r.from, forbid: r.forbid, method: r.method, pathPattern: r.pathPattern, requireAuth: r.requireAuth }
+      out.add('architecture_rules', r.id, r.id, r.severity ?? 'error', r.id, r.description ?? '', pattern, JSON.stringify(spec), JSON.stringify(r.exceptions ?? []))
+    }
+
+    // Persist auth guards
+    for (const [relPath, signals] of [...this.foundInFile].map(([file, { auth }]) => [file, auth] as const)) {
+      const normRel = relPath.replace(/\\/g, '/')
+      for (const a of signals) {
+        if (insertedFilePaths.has(normRel)) {
+          out.add('auth_signals', a.type, a.name, normRel, a.line, a.authLevel)
         }
+        const authNodeId = `auth:${normRel}:${a.line}`
+        const c = this.deterministicCoords(authNodeId)
+        insertNode3DTracked(authNodeId, 'api', 'guard', `Guard: ${a.name} (${a.authLevel})`, c.x, c.y, 1, normRel, a.line, { type: a.type, authLevel: a.authLevel })
+      }
+    }
 
-        // Persist auth guards extracted in current run
-        for (const [relPath, signals] of this.extractedAuthByFile) {
-          const normRel = relPath.replace(/\\/g, '/')
-          for (const a of signals) {
-            if (insertedFilePaths.has(normRel)) {
-              this.db.insertAuthSignal(a.type, a.name, normRel, a.line, a.authLevel)
-            }
-            const authNodeId = `auth:${normRel}:${a.line}`
-            const c = this.deterministicCoords(authNodeId)
-            insertNode3DTracked(authNodeId, 'api', 'guard', `Guard: ${a.name} (${a.authLevel})`, c.x, c.y, 1, normRel, a.line, { type: a.type, authLevel: a.authLevel })
-          }
-        }
-
-        // Persist Z=0 UI elements, reactive state values, and cross-layer Z=0 -> Z=1 triggers
-        for (const [relPath, comps] of this.extractedUiByFile) {
-          for (const comp of comps) {
-            const cComp = this.deterministicCoords(comp.id)
-            insertNode3DTracked(comp.id, 'frontend', comp.isPage ? 'page' : 'component', comp.name, cComp.x, cComp.y, 0, relPath, comp.line, { isPage: comp.isPage, routePath: comp.routePath })
-            for (const el of comp.elements) {
-              const cEl = this.deterministicCoords(el.id)
-              insertNode3DTracked(el.id, 'frontend', 'element', `${el.tag}: ${el.label}`, cEl.x, cEl.y, 0, relPath, el.line, { tag: el.tag, label: el.label })
-              this.db.insertEdge3D(comp.id, el.id, 'renders', `renders <${el.tag}>`)
-              for (const h of el.eventHandlers) {
-                for (const apiCall of h.apiCalls) {
-                  const matched = routesForMatching.filter((r) => r.path === apiCall || r.path.endsWith(apiCall))
-                  for (const mr of matched) {
-                    const targetRouteId = `route:${mr.method}:${mr.path}`
-                    if (node3DIds.has(targetRouteId)) {
-                      this.db.insertEdge3D(el.id, targetRouteId, 'triggers', `onClick triggers ${mr.method} ${apiCall}`)
-                    }
-                  }
+    // Persist Z=0 UI elements, reactive state values, and cross-layer Z=0 -> Z=1 triggers
+    for (const [relPath, comps] of [...this.foundInFile].map(([file, { ui }]) => [file, ui] as const)) {
+      for (const comp of comps) {
+        const cComp = this.deterministicCoords(comp.id)
+        insertNode3DTracked(comp.id, 'frontend', comp.isPage ? 'page' : 'component', comp.name, cComp.x, cComp.y, 0, relPath, comp.line, { isPage: comp.isPage, routePath: comp.routePath })
+        for (const el of comp.elements) {
+          const cEl = this.deterministicCoords(el.id)
+          insertNode3DTracked(el.id, 'frontend', 'element', `${el.tag}: ${el.label}`, cEl.x, cEl.y, 0, relPath, el.line, { tag: el.tag, label: el.label })
+          out.addEdge3D(comp.id, el.id, 'renders', `renders <${el.tag}>`)
+          for (const h of el.eventHandlers) {
+            for (const apiCall of h.apiCalls) {
+              const matched = routesForMatching.filter((r) => r.path === apiCall || r.path.endsWith(apiCall))
+              for (const mr of matched) {
+                const targetRouteId = `route:${mr.method}:${mr.path}`
+                if (node3DIds.has(targetRouteId)) {
+                  out.addEdge3D(el.id, targetRouteId, 'triggers', `onClick triggers ${mr.method} ${apiCall}`)
                 }
               }
             }
           }
         }
-
-        const edgeKinds3D = new Set(['invokes', 'renders', 'exposes', 'writes', 'reads', 'calls', 'imports', 'routes_to', 'explains'])
-        for (const edge of edges) {
-          const fromCandidate = edge.from
-            .replace(/^(file|component|symbol):/, '')
-            .split('#')[0]
-            .replace(/\\/g, '/')
-          const toRef = edge.to.replace(/^file:/, '').replace(/\\/g, '/')
-          if (insertedFilePaths.has(fromCandidate)) {
-            this.db.insertEdgeWithEvidence(fromCandidate, toRef, edge.kind, edge.evidence || [], 1.0)
-          }
-          if (edgeKinds3D.has(edge.kind) && node3DIds.has(edge.from) && node3DIds.has(edge.to)) {
-            this.db.insertEdge3D(edge.from, edge.to, edge.kind, edge.kind, {})
-          }
-        }
-      })
-      tx()
-    } catch {
-      // Non-fatal if DB schema differs in partial test fixtures
+      }
     }
+
+    const edgeKinds3D = new Set(['invokes', 'renders', 'exposes', 'writes', 'reads', 'calls', 'imports', 'routes_to', 'explains'])
+    for (const edge of edges) {
+      const fromCandidate = edge.from
+        .replace(/^(file|component|symbol):/, '')
+        .split('#')[0]
+        .replace(/\\/g, '/')
+      const toRef = edge.to.replace(/^file:/, '').replace(/\\/g, '/')
+      if (insertedFilePaths.has(fromCandidate)) {
+        out.add('edges', fromCandidate, toRef, edge.kind, JSON.stringify(edge.evidence || []), 1)
+      }
+      if (edgeKinds3D.has(edge.kind) && node3DIds.has(edge.from) && node3DIds.has(edge.to)) {
+        out.addEdge3D(edge.from, edge.to, edge.kind)
+      }
+    }
+
+    this.db.db.transaction(() => {
+      out.writeTo(this.db.db, (card) => this.db.insertCard(card.id, card.type, card.title, card.content, card.hash, card.confidence))
+    })()
+  }
+
+  private foundIn(file: string): FoundInFile {
+    const found = this.foundInFile.get(file) ?? { auth: [], ui: [] }
+    this.foundInFile.set(file, found)
+    return found
   }
 
   close(): void {
@@ -1810,7 +1860,7 @@ export class Pipeline {
       `${normalized}/__init__.py`,
     ]
     for (const c of candidates) {
-      if (this.indexedFilePaths.has(c) || this.store.getNode(`file:${c}`)) {
+      if (this.indexedFilePaths.has(c)) {
         return c
       }
     }

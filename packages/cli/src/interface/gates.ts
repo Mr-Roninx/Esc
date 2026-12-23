@@ -1,6 +1,7 @@
 import * as fs from 'fs'
 import { loadConfig } from '../config'
-import { findKeyByToken, keyRole, loadKeys, validateKey, type KeyRole } from '../commands/key'
+import { accountServer, connectedKey, isAccountKey, planFor, type PlanView } from '../account/client'
+import { findKeyByToken, keyRole, loadKeys, validateKey, type KeyMetadata, type KeyRole } from '../commands/key'
 import { checkQuota } from '../billing/quota'
 import { BILLING_PLANS, type SubscriptionTier } from '../billing/types'
 import { workspacePath } from '../workspace-boundary'
@@ -30,6 +31,10 @@ export interface CliGateDecision {
   role?: KeyRole
   tier?: SubscriptionTier
   creditsRemaining?: number
+  /** Set when the plan comes from an account, or from Free use without one, not a local key. */
+  planSource?: PlanView['source']
+  /** Something the user should know even when the command is allowed. */
+  notice?: string
 }
 
 export interface CliGateAuditEntry {
@@ -115,6 +120,38 @@ export const COMMAND_POLICIES: Record<string, CommandGatePolicy> = {
   auth: { minRole: 'admin', minTier: 'free', creditCost: 0, quotaExempt: true },
 }
 
+/** Commands that implement --dry-run. Only these may skip credits for it. */
+const DRY_RUN_COMMANDS = new Set(['migrate', 'repair'])
+
+export function supportsDryRun(commandName: string): boolean {
+  return DRY_RUN_COMMANDS.has(commandName)
+}
+
+/**
+ * `esc api` stays open for bootstrap, recovery, and inspecting or selecting a key you already hold.
+ * Once a usable key exists, creating or revoking keys follows the same roles as `esc key`.
+ */
+function resolveApiPolicy(
+  sub: string,
+  args: string[],
+  options: Record<string, any>,
+  projectRoot: string
+): CommandGatePolicy {
+  const open: CommandGatePolicy = { ...COMMAND_POLICIES.api }
+  const hasUsableKey = loadKeys(projectRoot).some(
+    (k) => !k.revoked && (!k.expiresAt || Date.parse(k.expiresAt) > Date.now())
+  )
+  if (!hasUsableKey) return open
+
+  const gated = (minRole: KeyRole): CommandGatePolicy => ({ ...open, minRole, skipAuth: false })
+  if (sub === 'revoke') return gated('admin')
+  if (sub === 'generate') {
+    return gated(String(options.role || '').toLowerCase() === 'admin' ? 'admin' : 'operator')
+  }
+  if (sub === 'set' && !validateKey(args[1]?.trim() ?? '', projectRoot)) return gated('operator')
+  return open
+}
+
 export function resolveCommandPolicy(
   commandName: string,
   args: string[] = [],
@@ -134,6 +171,8 @@ export function resolveCommandPolicy(
       // subscribe, upgrade, portal, topup, simulate remain accessible at 0 ops or past_due for recovery
       policy = { minRole: 'operator', minTier: 'free', creditCost: 0, quotaExempt: true }
     }
+  } else if (commandName === 'api') {
+    policy = resolveApiPolicy(sub, args, options, projectRoot)
   } else if (commandName === 'key') {
     const hasExistingKeys = loadKeys(projectRoot).length > 0
     if (!hasExistingKeys && sub === 'generate') {
@@ -172,7 +211,7 @@ export function resolveCommandPolicy(
     policy = { ...(COMMAND_POLICIES[commandName] || { minRole: 'operator', minTier: 'free', creditCost: 1 }) }
   }
 
-  if (options['dry-run']) {
+  if (options['dry-run'] && supportsDryRun(commandName)) {
     policy = { ...policy, creditCost: 0, quotaExempt: true }
   }
 
@@ -191,15 +230,23 @@ export function evaluateCliGates(input: {
   const policy = resolveCommandPolicy(input.commandName, input.args, input.options, projectRoot)
   const requireApiKey = Boolean(config.requireApiKey)
 
-  if (!requireApiKey || input.skipAuth || policy.skipAuth) {
-    return {
-      allowed: true,
-      requiredRole: policy.minRole,
-      requiredTier: policy.minTier,
-      creditsRequired: policy.creditCost,
-      policy,
-      requireApiKey,
+  const needs = {
+    requiredRole: policy.minRole,
+    requiredTier: policy.minTier,
+    creditsRequired: policy.creditCost,
+    policy,
+    requireApiKey,
+  }
+  if (input.skipAuth || policy.skipAuth) return { allowed: true, ...needs }
+  if (!requireApiKey) {
+    const planMatters = policy.minTier !== 'free' || !policy.quotaExempt
+    if (!accountServer() || !planMatters) return { allowed: true, ...needs }
+    const local = findKeyByToken(explicitKey(input.options) ?? '', projectRoot)
+    if (!local) {
+      const key = accountKeyFor(input.options, projectRoot)
+      return evaluatePlan(input.commandName, planFor(key), policy, needs)
     }
+    return evaluateLocalPlan(input.commandName, local, policy, needs, projectRoot)
   }
 
   // Layer 1: Authentication Gate
@@ -261,13 +308,117 @@ export function evaluateCliGates(input: {
     }
   }
 
+  // A project that needs a key still takes its plan from the account when that key belongs to one
+  if (isAccountKey(String(candidateToken))) {
+    return { ...evaluatePlan(input.commandName, planFor(String(candidateToken)), policy, needs), role }
+  }
+  return evaluateLocalPlan(input.commandName, keyMeta, policy, needs, projectRoot)
+}
+
+type GateNeeds = Pick<
+  CliGateDecision,
+  'requiredRole' | 'requiredTier' | 'creditsRequired' | 'policy' | 'requireApiKey'
+>
+
+/** A key given for this run. Other tokens, such as a server's own admin token, are not Esc keys. */
+function explicitKey(options: Record<string, any>): string | undefined {
+  const key = options['api-key'] || options.apiKey || process.env.ESC_API_KEY?.trim()
+  return typeof key === 'string' && key.startsWith('esc_live_') ? key : undefined
+}
+
+/** The account key a command will use, or null when it runs without an account or on a local key. */
+export function accountKeyFor(options: Record<string, any>, projectRoot: string): string | null {
+  if (!accountServer()) return null
+  const config = loadConfig({}, projectRoot)
+  if (config.requireApiKey) {
+    const key = options['api-key'] || options.apiKey || process.env.ESC_API_KEY || config.apiKey
+    return key && isAccountKey(String(key)) ? String(key) : null
+  }
+  const given = explicitKey(options)
+  if (!given) return connectedKey()
+  return findKeyByToken(given, projectRoot) && !isAccountKey(given) ? null : given
+}
+
+/** Names a command for usage reports. Variants that cost more have their own name. */
+export function usageName(commandName: string, options: Record<string, any>): string {
+  if (commandName === 'scan' && options.full) return 'scan-full'
+  if (commandName === 'tests' && options.run) return 'tests-run'
+  if (commandName === 'quality' && options.quick) return 'quality-quick'
+  return commandName
+}
+
+/** What a reported command costs. The server uses this, so a report can't set its own price. */
+export function usageCost(name: string): number {
+  if (name === 'scan-full') return resolveCommandPolicy('scan', [], { full: true }).creditCost
+  if (name === 'tests-run') return resolveCommandPolicy('tests', [], { run: true }).creditCost
+  if (name === 'quality-quick') return resolveCommandPolicy('quality', [], { quick: true }).creditCost
+  if (name === 'tests' || name === 'quality') return resolveCommandPolicy(name).creditCost
+  return Object.hasOwn(COMMAND_POLICIES, name) ? COMMAND_POLICIES[name].creditCost : 1
+}
+
+/** Tier and quota for an account, or for Free use without one. */
+function evaluatePlan(
+  commandName: string,
+  plan: PlanView,
+  policy: CommandGatePolicy,
+  needs: GateNeeds
+): CliGateDecision {
+  const server = accountServer()
+  const decision = {
+    ...needs,
+    tier: plan.tier,
+    creditsRemaining: plan.remaining,
+    planSource: plan.source,
+    notice: plan.notice,
+  }
+  const next = plan.notice
+    ? plan.notice
+    : plan.source === 'account'
+      ? `Choose a plan at ${server}/payment`
+      : `Choose a plan at ${server}/payment, create a key at ${server}/usage, then run: esc api set <key>`
+
+  if (TIER_RANK[plan.tier] < TIER_RANK[policy.minTier]) {
+    const target = BILLING_PLANS[policy.minTier]
+    return {
+      ...decision,
+      allowed: false,
+      blockedBy: 'tier',
+      reason: `'${commandName}' needs the ${target.name} plan (₹${target.priceInr} a month). You are on ${BILLING_PLANS[plan.tier].name}.`,
+      remediation: next,
+    }
+  }
+  if (!policy.quotaExempt && plan.remaining < policy.creditCost) {
+    const resets = plan.periodEnd ? ` until ${new Date(plan.periodEnd).toLocaleDateString()}` : ''
+    return {
+      ...decision,
+      allowed: false,
+      blockedBy: 'quota',
+      reason: `You have ${plan.remaining} of ${plan.quota.toLocaleString()} actions left${resets}. This needs ${policy.creditCost}.`,
+      remediation: next,
+    }
+  }
+  return { ...decision, allowed: true, creditsRequired: policy.quotaExempt ? 0 : policy.creditCost }
+}
+
+/** Tier and quota from a key kept in this project. */
+function evaluateLocalPlan(
+  commandName: string,
+  keyMeta: KeyMetadata,
+  policy: CommandGatePolicy,
+  needs: GateNeeds,
+  projectRoot: string
+): CliGateDecision {
+  const { requireApiKey } = needs
+  const role = keyRole(keyMeta)
+  const tier = keyMeta.billing?.tier || 'free'
+
   // Layer 3: Subscription Tier Entitlement Gate
   if (TIER_RANK[tier] < TIER_RANK[policy.minTier]) {
     const targetPlan = BILLING_PLANS[policy.minTier]
     return {
       allowed: false,
       blockedBy: 'tier',
-      reason: `Command '${input.commandName}' requires the ${targetPlan.name} plan (₹${targetPlan.priceInr}/mo); active key is on '${tier}'.`,
+      reason: `Command '${commandName}' requires the ${targetPlan.name} plan (₹${targetPlan.priceInr}/mo); active key is on '${tier}'.`,
       remediation: `Upgrade via 'esc billing subscribe ${policy.minTier}'.`,
       requiredRole: policy.minRole,
       requiredTier: policy.minTier,

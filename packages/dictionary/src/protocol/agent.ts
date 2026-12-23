@@ -197,10 +197,10 @@ export class AgentProtocol {
     }
   }
 
-  // 10-Step Task Completion Gate (§ 9.3)
-  completionGate(): CompletionGateResult {
+  /** 10-Step Task Completion Gate (§ 9.3). Checks the given task, or the first open one. */
+  completionGate(task?: TaskRecord): CompletionGateResult {
     const checks: CompletionGateCheck[] = []
-    const openTask = this.findOpenTask()
+    const openTask = task ?? this.findOpenTask()
 
     if (!openTask) {
       return {

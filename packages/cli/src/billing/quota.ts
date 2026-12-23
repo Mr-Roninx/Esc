@@ -5,7 +5,8 @@
  */
 
 import * as fs from 'fs'
-import { KeyMetadata, loadKeys, saveKeys } from '../commands/key'
+import { KeyMetadata, loadKeys, saveKeys, withKeysLock } from '../commands/key'
+import { atomicWritePrivateFile } from '../atomic-file'
 import { workspacePath } from '../workspace-boundary'
 import {
   BillingInfo,
@@ -14,50 +15,6 @@ import {
   BILLING_PLANS,
   getDefaultBillingInfo,
 } from './types'
-
-function withKeysLock<T>(projectRoot: string, fn: () => T): T {
-  const escDir = workspacePath(projectRoot, '.esc')
-  if (!fs.existsSync(escDir)) {
-    fs.mkdirSync(escDir, { recursive: true })
-  }
-  const lockPath = workspacePath(projectRoot, '.esc/keys.lock')
-  const deadline = Date.now() + 2000
-  let acquired = false
-  while (Date.now() < deadline) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx', 0o600)
-      fs.writeSync(fd, `${process.pid}:${Date.now()}`)
-      fs.closeSync(fd)
-      acquired = true
-      break
-    } catch (err: any) {
-      if (err?.code === 'EEXIST') {
-        try {
-          const st = fs.statSync(lockPath)
-          if (Date.now() - st.mtimeMs > 10_000) {
-            fs.unlinkSync(lockPath)
-            continue
-          }
-        } catch {}
-        // Brief spin-wait for synchronous lock holder
-        const until = Date.now() + 5
-        while (Date.now() < until) { /* yield */ }
-        continue
-      }
-      throw err
-    }
-  }
-  if (!acquired) {
-    throw new Error('Timed out acquiring .esc/keys.lock')
-  }
-  try {
-    return fn()
-  } finally {
-    try {
-      fs.unlinkSync(lockPath)
-    } catch {}
-  }
-}
 
 export interface QuotaCheckResult {
   allowed: boolean
@@ -105,11 +62,12 @@ export function recordBillingAudit(
 }
 
 /**
- * Reads recent billing audit records
+ * Reads recent billing audit records, for one key when keyId is given
  */
 export function readBillingAudit(
   limit: number = 20,
-  projectRoot: string = process.cwd()
+  projectRoot: string = process.cwd(),
+  keyId?: string
 ): BillingAuditEntry[] {
   const file = getAuditFilePath(projectRoot)
   if (!fs.existsSync(file)) return []
@@ -123,12 +81,61 @@ export function readBillingAudit(
       } catch {
         return null
       }
-    }).filter((r): r is BillingAuditEntry => r !== null)
+    }).filter((r): r is BillingAuditEntry => r !== null && (!keyId || r.keyId === keyId))
 
     return records.slice(-limit)
   } catch {
     return []
   }
+}
+
+/** True once the key's current billing period has ended. */
+function isPeriodOver(billing: BillingInfo): boolean {
+  return Boolean(billing.currentPeriodEnd) && Date.now() >= new Date(billing.currentPeriodEnd!).getTime()
+}
+
+/**
+ * Rolls an expired billing period on an in-memory key and records the audit entry.
+ * Takes no lock and does not save, so callers already holding keys.lock can use it safely.
+ */
+function rollExpiredPeriod(
+  key: KeyMetadata,
+  projectRoot: string
+): 'none' | 'renewed' | 'awaiting_payment' {
+  const billing = key.billing
+  if (!billing || billing.status !== 'active' || !isPeriodOver(billing)) return 'none'
+
+  const now = new Date()
+  // Paid live subscriptions require invoice settlement webhook before resetting quota
+  const awaitingPayment = billing.tier !== 'free' && billing.paymentProvider === 'razorpay'
+  if (awaitingPayment) {
+    billing.status = 'past_due'
+  } else {
+    const plan = BILLING_PLANS[billing.tier] || BILLING_PLANS.free
+    billing.currentPeriodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
+    billing.creditsRemaining = plan.monthlyQuota
+    billing.creditsMonthlyQuota = plan.monthlyQuota
+  }
+
+  recordBillingAudit(
+    {
+      ts: now.toISOString(),
+      keyId: key.id,
+      op: awaitingPayment ? 'period_expired_awaiting_payment' : 'auto_period_renewal',
+      amount: 0,
+      remaining: billing.creditsRemaining,
+      tier: billing.tier,
+    },
+    projectRoot
+  )
+  return awaitingPayment ? 'awaiting_payment' : 'renewed'
+}
+
+/** Current billing for a key loaded while keys.lock is held; the caller saves the key store. */
+function currentBillingLocked(key: KeyMetadata, projectRoot: string): BillingInfo {
+  key.billing ??= getDefaultBillingInfo('free')
+  rollExpiredPeriod(key, projectRoot)
+  return key.billing
 }
 
 /**
@@ -139,74 +146,19 @@ export function checkAndRollPeriod(
   key: KeyMetadata,
   projectRoot: string = process.cwd()
 ): boolean {
-  if (!key.billing || key.billing.status !== 'active') return false
+  if (!key.billing || key.billing.status !== 'active' || !isPeriodOver(key.billing)) return false
 
-  if (key.billing.currentPeriodEnd) {
-    const periodEnd = new Date(key.billing.currentPeriodEnd).getTime()
-    if (Date.now() >= periodEnd) {
-      const isPaidExternal =
-        key.billing.tier !== 'free' &&
-        key.billing.paymentProvider === 'razorpay'
-      const now = new Date()
+  return withKeysLock(projectRoot, () => {
+    const keys = loadKeys(projectRoot)
+    const stored = keys.find((k) => k.id === key.id)
+    if (!stored?.billing) return rollExpiredPeriod(key, projectRoot) === 'renewed'
 
-      if (isPaidExternal) {
-        // Paid live subscriptions require invoice settlement webhook before resetting quota
-        key.billing.status = 'past_due'
-        withKeysLock(projectRoot, () => {
-          const keys = loadKeys(projectRoot)
-          const target = keys.find((k) => k.id === key.id)
-          if (target) {
-            target.billing = key.billing
-            saveKeys(keys, projectRoot)
-          }
-        })
-        recordBillingAudit(
-          {
-            ts: now.toISOString(),
-            keyId: key.id,
-            op: 'period_expired_awaiting_payment',
-            amount: 0,
-            remaining: key.billing.creditsRemaining,
-            tier: key.billing.tier,
-          },
-          projectRoot
-        )
-        return false
-      }
-
-      const plan = BILLING_PLANS[key.billing.tier] || BILLING_PLANS.free
-      const newPeriodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
-
-      key.billing.currentPeriodEnd = newPeriodEnd.toISOString()
-      key.billing.creditsRemaining = plan.monthlyQuota
-      key.billing.creditsMonthlyQuota = plan.monthlyQuota
-
-      withKeysLock(projectRoot, () => {
-        const keys = loadKeys(projectRoot)
-        const target = keys.find((k) => k.id === key.id)
-        if (target) {
-          target.billing = key.billing
-          saveKeys(keys, projectRoot)
-        }
-      })
-
-      recordBillingAudit(
-        {
-          ts: now.toISOString(),
-          keyId: key.id,
-          op: 'auto_period_renewal',
-          amount: 0,
-          remaining: key.billing.creditsRemaining,
-          tier: key.billing.tier,
-        },
-        projectRoot
-      )
-
-      return true
-    }
-  }
-
-  return false
+    // Roll the stored record: a payment may have settled since the caller loaded its copy.
+    const outcome = rollExpiredPeriod(stored, projectRoot)
+    if (outcome !== 'none') saveKeys(keys, projectRoot)
+    key.billing = stored.billing
+    return outcome === 'renewed'
+  })
 }
 
 /**
@@ -297,8 +249,9 @@ export function consumeQuota(
     const target = keys.find((k) => k.id === keyId)
     if (!target) return { success: false, remaining: 0 }
 
-    const billing = getOrInitBilling(target, projectRoot)
+    const billing = currentBillingLocked(target, projectRoot)
     if (billing.creditsRemaining < amount) {
+      saveKeys(keys, projectRoot) // keep a period change made above
       return { success: false, remaining: billing.creditsRemaining }
     }
 
@@ -321,6 +274,47 @@ export function consumeQuota(
   })
 }
 
+const REMEMBERED_BATCHES = 1000
+
+/**
+ * Counts usage reported by a connected computer. A batch id already seen for this key changes
+ * nothing. The work has already happened, so usage beyond the balance takes it to zero.
+ */
+export function recordReportedUsage(
+  keyId: string,
+  batchId: string,
+  usage: Array<{ op: string; amount: number }>,
+  projectRoot: string = process.cwd()
+): void {
+  withKeysLock(projectRoot, () => {
+    const keys = loadKeys(projectRoot)
+    const target = keys.find((k) => k.id === keyId)
+    if (!target) return
+
+    const file = workspacePath(projectRoot, `.esc/usage-batches/${keyId}.json`)
+    fs.mkdirSync(workspacePath(projectRoot, '.esc/usage-batches'), { recursive: true })
+    const seen: string[] = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : []
+    if (seen.includes(batchId)) return
+    // Marked first: if this is interrupted, the customer is undercounted rather than charged twice
+    atomicWritePrivateFile(file, JSON.stringify([...seen, batchId].slice(-REMEMBERED_BATCHES)))
+
+    const billing = currentBillingLocked(target, projectRoot)
+    const entries = usage.map(({ op, amount }) => {
+      billing.creditsRemaining = Math.max(0, billing.creditsRemaining - amount)
+      return {
+        ts: new Date().toISOString(),
+        keyId,
+        op,
+        amount,
+        remaining: billing.creditsRemaining,
+        tier: billing.tier,
+      }
+    })
+    saveKeys(keys, projectRoot)
+    for (const entry of entries) recordBillingAudit(entry, projectRoot)
+  })
+}
+
 /**
  * Upgrades or modifies an API key's subscription tier while preserving purchased top-up credits.
  */
@@ -339,7 +333,7 @@ export function upgradeKeyTier(
     const now = new Date()
     const periodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
 
-    const current = getOrInitBilling(target, projectRoot)
+    const current = currentBillingLocked(target, projectRoot)
     const extraTopUpCredits = Math.max(0, current.creditsRemaining - current.creditsMonthlyQuota)
 
     target.billing = {
@@ -385,7 +379,7 @@ export function topUpKeyCredits(
     const target = keys.find((k) => k.id === keyId)
     if (!target) return null
 
-    const billing = getOrInitBilling(target, projectRoot)
+    const billing = currentBillingLocked(target, projectRoot)
     billing.creditsRemaining += creditsToAdd
     saveKeys(keys, projectRoot)
 
@@ -418,7 +412,7 @@ export function setPaymentStatus(
     const target = keys.find((k) => k.id === keyId)
     if (!target) return null
 
-    const billing = getOrInitBilling(target, projectRoot)
+    const billing = currentBillingLocked(target, projectRoot)
     billing.status = status
     saveKeys(keys, projectRoot)
 
@@ -435,5 +429,36 @@ export function setPaymentStatus(
     )
 
     return target
+  })
+}
+
+/**
+ * Records a failed payment attempt. Free keys and paid keys still inside a settled period keep
+ * their access; a paid key whose period has ended becomes past_due.
+ */
+export function recordPaymentFailure(
+  keyId: string,
+  projectRoot: string = process.cwd()
+): PaymentStatus | null {
+  return withKeysLock(projectRoot, () => {
+    const keys = loadKeys(projectRoot)
+    const target = keys.find((k) => k.id === keyId)
+    if (!target) return null
+
+    const billing = currentBillingLocked(target, projectRoot)
+    saveKeys(keys, projectRoot)
+
+    recordBillingAudit(
+      {
+        ts: new Date().toISOString(),
+        keyId,
+        op: 'payment_failed',
+        amount: 0,
+        remaining: billing.creditsRemaining,
+        tier: billing.tier,
+      },
+      projectRoot
+    )
+    return billing.status
   })
 }

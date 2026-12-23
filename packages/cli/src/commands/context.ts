@@ -33,6 +33,7 @@ export async function cmdContext(options: ContextOptions = {}) {
       console.log('--- Context Candidates ---')
       for (const item of envelope.items) {
         console.log(`[Rank ${item.rank}] ${item.node_id}`)
+        if (item.card?.kind === 'decision') console.log(`  Says:         ${item.card.details.text}`)
         console.log(`  Provenance:   ${item.provenance} (${item.verification})`)
         console.log(`  Match Reason: ${item.reason.join(', ')}`)
         console.log(`  Evidence:     ${item.evidence_refs.join(', ')}`)

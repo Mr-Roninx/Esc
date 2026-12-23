@@ -34,7 +34,6 @@ export interface GoParseResult {
   tables: GoTableInfo[]
   readsTables: string[]
   envVars: string[]
-  calls: string[]
   authSignals: Array<{ type: string; name: string; line: number; authLevel: string }>
   flows: Array<{ name: string; line: number; steps: Array<{ id: string; type: string; label: string }> }>
 }
@@ -70,7 +69,6 @@ export function parseGoFile(content: string): GoParseResult {
   const tables: GoTableInfo[] = []
   const readsTables = new Set<string>()
   const envVars = new Set<string>()
-  const calls = new Set<string>()
   const authSignals: GoParseResult['authSignals'] = []
   const flows: GoParseResult['flows'] = []
 
@@ -197,14 +195,6 @@ export function parseGoFile(content: string): GoParseResult {
     }
   }
 
-  // Outgoing calls
-  for (const cm of masked.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)) {
-    const c = cm[1]
-    if (!['if', 'for', 'switch', 'select', 'func', 'return', 'make', 'len', 'cap', 'append', 'new', 'panic', 'recover'].includes(c)) {
-      calls.add(c)
-    }
-  }
-
   return {
     packageName,
     imports: [...new Set(imports)],
@@ -215,7 +205,6 @@ export function parseGoFile(content: string): GoParseResult {
     tables,
     readsTables: [...readsTables],
     envVars: [...envVars],
-    calls: [...calls],
     authSignals,
     flows,
   }

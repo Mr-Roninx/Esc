@@ -8,6 +8,7 @@ import {
   generateKey,
   loadKeys,
   saveKeys,
+  withKeysLock,
   hashToken,
   findKeyByToken,
   validateKey,
@@ -15,8 +16,18 @@ import {
   KeyMetadata,
   isKeyRole,
 } from './key';
-import { getDefaultBillingInfo } from '../billing/types';
+import { BILLING_PLANS, getDefaultBillingInfo } from '../billing/types';
 import { c, badge, table } from '../interface/terminal';
+import {
+  accountServer,
+  connectAccount,
+  connectedKey,
+  disconnectAccount,
+  isAccountKey,
+  planFor,
+  syncAccount,
+  type PlanView,
+} from '../account/client';
 
 export interface ApiCommandOptions {
   name?: string;
@@ -27,6 +38,38 @@ export interface ApiCommandOptions {
 function maskKey(key: string): string {
   if (key.length <= 16) return '****';
   return `${key.slice(0, 12)}...${key.slice(-4)}`;
+}
+
+/** The name given to keys that were set here but created somewhere else. */
+const OUTSIDE_KEY_NAME = 'Configured Developer Key';
+
+function addProjectKey(key: string, name: string | undefined, projectRoot: string): KeyMetadata {
+  const meta: KeyMetadata = {
+    id: `key-${Date.now().toString(36)}`,
+    name: name || OUTSIDE_KEY_NAME,
+    prefix: key.slice(0, 15) + '...',
+    hash: hashToken(key),
+    createdAt: new Date().toISOString(),
+    expiresAt: null,
+    revoked: false,
+    role: 'operator',
+    billing: getDefaultBillingInfo('free'),
+  };
+  withKeysLock(projectRoot, () => saveKeys([...loadKeys(projectRoot), meta], projectRoot));
+  return meta;
+}
+
+/** Saves the key in .esc/config.json and requires a key from now on. */
+function useProjectKey(key: string, projectRoot: string): void {
+  saveConfig({ apiKey: key, requireApiKey: true }, projectRoot);
+}
+
+/** The plan and what is left of it, in the same words everywhere. */
+export function printPlan(plan: PlanView): void {
+  console.log(`  Plan:           ${c.bold(BILLING_PLANS[plan.tier].name)}`);
+  console.log(
+    `  Actions left:   ${plan.remaining.toLocaleString()} of ${plan.quota.toLocaleString()}`,
+  );
 }
 
 export async function cmdApi(
@@ -56,44 +99,57 @@ export async function cmdApi(
         process.exit(1);
       }
 
+      const server = accountServer();
+      if (server) {
+        console.log(`Checking your key with ${server} ...`);
+        // Generous, because a sleeping server can take most of a minute to wake
+        const result = await connectAccount(candidateKey, 60_000);
+        if (result === 'ok') {
+          const plan = planFor(candidateKey);
+          console.log(`\n${badge('pass')} ${c.bold('Connected to your Esc account')}`);
+          if (plan.notice) console.log(`  ${plan.notice}`);
+          else printPlan(plan);
+          console.log(`  Works in every project on this computer.`);
+          const config = loadConfig({}, projectRoot);
+          if (config.requireApiKey && config.apiKey && config.apiKey !== candidateKey) {
+            const projectKey = findKeyByToken(config.apiKey, projectRoot);
+            if (!projectKey || projectKey.name === OUTSIDE_KEY_NAME) {
+              // An earlier account key, saved here before computers could connect: replace it
+              if (!findKeyByToken(candidateKey, projectRoot)) {
+                addProjectKey(candidateKey, undefined, projectRoot);
+              }
+              useProjectKey(candidateKey, projectRoot);
+            } else {
+              console.log(`  This project has its own key, so its own limits still apply here.`);
+            }
+          }
+          console.log('');
+          break;
+        }
+        // A key made in this project keeps working without an account
+        if (!findKeyByToken(candidateKey, projectRoot)) {
+          console.error(
+            result === 'rejected'
+              ? `${badge('fail')} Esc doesn't recognize this key. Create a new one at ${server}/usage`
+              : `${badge('fail')} Couldn't reach ${server}. Nothing was changed. Check your connection and try again.`,
+          );
+          process.exit(1);
+        }
+      }
+
       // Check if key already exists in .esc/keys.json; if not, register it without duplicates
       const keys = loadKeys(projectRoot);
       const hash = hashToken(candidateKey);
-      let existing =
-        findKeyByToken(candidateKey, projectRoot) ||
-        keys.find((k) => k.hash === hash) ||
-        null;
+      let existing = findKeyByToken(candidateKey, projectRoot);
 
-      if (!existing) {
-        const id = `key-${Date.now().toString(36)}`;
-        const prefix = candidateKey.slice(0, 15) + '...';
-        const meta: KeyMetadata = {
-          id,
-          name: options.name || 'Configured Developer Key',
-          prefix,
-          hash,
-          createdAt: new Date().toISOString(),
-          expiresAt: null,
-          revoked: false,
-          role: 'operator',
-          billing: getDefaultBillingInfo('free'),
-        };
-        keys.push(meta);
-        saveKeys(keys, projectRoot);
-        existing = meta;
-      } else if (existing.revoked) {
-        existing.revoked = false;
-        saveKeys(keys, projectRoot);
+      if (!existing && keys.some((k) => k.hash === hash)) {
+        throw new Error(
+          'This API key has been revoked or has expired. Use another key, or create one with: esc api generate',
+        );
       }
 
-      // Save into .esc/config.json and enable strict authentication
-      saveConfig(
-        {
-          apiKey: candidateKey,
-          requireApiKey: true,
-        },
-        projectRoot,
-      );
+      existing ??= addProjectKey(candidateKey, options.name, projectRoot);
+      useProjectKey(candidateKey, projectRoot);
 
       console.log(
         `\n${badge('pass')} ${c.bold('API Key Successfully Configured')}`,
@@ -141,9 +197,33 @@ export async function cmdApi(
       break;
     }
 
+    case 'disconnect': {
+      const key = connectedKey();
+      if (key) await syncAccount(key, 10_000);
+      console.log(
+        disconnectAccount()
+          ? `\n${badge('pass')} This computer is no longer connected to your account.\n`
+          : `\n${badge('info')} This computer is not connected to an account.\n`,
+      );
+      break;
+    }
+
     case 'get': {
+      const accountKey = connectedKey();
+      if (accountKey) {
+        await syncAccount(accountKey, 10_000);
+        const plan = planFor(accountKey);
+        console.log(`\n${c.bold('Esc account')}`);
+        console.log(`  Key:            ${maskKey(accountKey)}`);
+        if (plan.notice) console.log(`  ${plan.notice}`);
+        else printPlan(plan);
+      }
       const config = loadConfig({}, projectRoot);
       if (!config.apiKey) {
+        if (accountKey) {
+          console.log('');
+          return;
+        }
         console.log(`\n${badge('info')} No active API key configured.`);
         console.log(
           `Run ${c.cyan('esc api generate')} or ${c.cyan('esc api set <key>')}.\n`,
@@ -171,7 +251,7 @@ export async function cmdApi(
     }
 
     case 'verify': {
-      const tokenToVerify = args[1] || loadConfig({}, projectRoot).apiKey;
+      const tokenToVerify = args[1] || loadConfig({}, projectRoot).apiKey || connectedKey();
       if (!tokenToVerify) {
         console.error(
           `${badge('fail')} Error: No key provided and no active key configured in project.`,
@@ -179,7 +259,9 @@ export async function cmdApi(
         process.exit(1);
       }
 
-      const isValid = validateKey(tokenToVerify, projectRoot);
+      const isValid =
+        validateKey(tokenToVerify, projectRoot) ||
+        (isAccountKey(tokenToVerify) && (await syncAccount(tokenToVerify, 10_000)) === 'ok');
       if (isValid) {
         console.log(
           `\n${badge('pass')} Key verification successful. The API key is ${c.bold(c.green('VALID'))} and active.\n`,
@@ -253,6 +335,9 @@ export async function cmdApi(
       );
       console.log(
         `  ${c.cyan('esc api get')}                     Display current configured API key status`,
+      );
+      console.log(
+        `  ${c.cyan('esc api disconnect')}              Disconnect this computer from your account`,
       );
       console.log(
         `  ${c.cyan('esc api verify [key]')}            Verify key validity and active status`,

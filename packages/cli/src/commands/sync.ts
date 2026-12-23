@@ -4,6 +4,7 @@ import * as crypto from 'crypto'
 import { loadConfig, Config } from '../config'
 import {
   Scanner,
+  isMapCurrent,
   DB,
   Pipeline,
   JsonlStore,
@@ -19,6 +20,7 @@ import {
   Packer,
 } from '@esc/dictionary'
 import { commitProjectRevision } from './revision-helper'
+import { restoreDecisionCards } from '../memory'
 
 interface SyncOptions {
   'no-llm'?: boolean
@@ -456,6 +458,7 @@ export async function cmdSync(options: SyncOptions = {}): Promise<void> {
     const preStore = new JsonlStore(projectRoot)
     const needsCanonicalSync =
       hasChanges ||
+      !isMapCurrent(projectRoot) ||
       (preStore.getStats().filesIndexed === 0 && result.all.length > 0) ||
       (!fs.existsSync(path.join(projectRoot, '.esc', 'HEAD')) && result.all.length > 0)
 
@@ -476,6 +479,7 @@ export async function cmdSync(options: SyncOptions = {}): Promise<void> {
       await commitProjectRevision(projectRoot, 'esc:cli:sync', 'cli', pRes.revisionId, 'main')
       const dbSummary = new DB(config.databasePath)
       try {
+        restoreDecisionCards(projectRoot, dbSummary)
         const nodes3D = dbSummary.getNodes3D()
         const edges3D = dbSummary.getEdges3D()
         const flows = dbSummary.getFlows()
@@ -488,6 +492,7 @@ export async function cmdSync(options: SyncOptions = {}): Promise<void> {
       return
     }
 
+    restoreDecisionCards(projectRoot, db)
     const nodes3D = db.getNodes3D()
     const edges3D = db.getEdges3D()
     const flows = db.getFlows()

@@ -2,11 +2,11 @@ import * as child_process from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as http from 'http';
+import * as net from 'net';
 import * as path from 'path';
-import type * as stream from 'stream';
 import { fileURLToPath } from 'url';
 import { loadConfig } from '../config';
-import { Agent, DB, JobManager, Ledger, WorkHistoryService } from '@esc/dictionary';
+import { Agent, DB, JobManager, Ledger, readHistoryFilter, WorkHistoryService } from '@esc/dictionary';
 import { computeBlastRadius } from './blast';
 import {
   findKeyByToken,
@@ -15,19 +15,27 @@ import {
   revokeKey,
   keyRole,
   isKeyRole,
+  isCustomerKey,
+  KeyStoreError,
   type KeyRole,
 } from './key';
 import { authorizeRoute } from '../authorization';
+import { LiveClients, createFrameReader, encodeFrame, pingFrame, type LiveClient } from '../live-clients';
+import { readProjectStatus } from '../project-status';
 import { createIdentityVerifier } from '../identity';
 import { workspacePath } from '../workspace-boundary';
+import { z } from 'zod';
 import { handleHttpRequest } from '../mcp';
 import { BILLING_PLANS, SubscriptionTier } from '../billing/types';
 import { getBillingProvider, getConfiguredGateways } from '../billing/provider';
-import { getOrInitBilling, checkQuota, consumeQuota, readBillingAudit } from '../billing/quota';
+import { getOrInitBilling, checkQuota, consumeQuota, readBillingAudit, recordReportedUsage } from '../billing/quota';
+import { accountServer } from '../account/client';
+import { usageCost } from '../interface/gates';
 import {
   AuthError,
   authenticateUserSession,
   changeUserPassword,
+  DEVICE_TTL_SECONDS,
   getResetDeliveryMode,
   issueAccountCliToken,
   loginUser,
@@ -129,6 +137,38 @@ export class RateLimiter {
     this.hits.set(key, recent);
     return true;
   }
+}
+
+/** Number of trusted reverse proxies in front of the server (ESC_TRUST_PROXY). Default 0: trust none. */
+export function resolveTrustedProxyCount(
+  raw: string | undefined = process.env.ESC_TRUST_PROXY,
+): number {
+  const value = raw?.trim();
+  if (!value) return 0;
+  if (!/^\d+$/.test(value) || Number(value) > 10) {
+    throw new Error(
+      'ESC_TRUST_PROXY must be the number of reverse proxies in front of Esc (0 to 10)',
+    );
+  }
+  return Number(value);
+}
+
+/**
+ * Caller address for rate limits and lockouts. Each trusted proxy appends the address it saw to
+ * X-Forwarded-For, so entries are counted from the right; anything further left can be forged.
+ */
+export function resolveClientIp(
+  remoteAddress: string | undefined,
+  forwardedFor: string | string[] | undefined,
+  trustedProxies: number,
+): string {
+  const direct = remoteAddress || 'unknown';
+  if (trustedProxies === 0 || !forwardedFor) return direct;
+  const hops = String(forwardedFor)
+    .split(',')
+    .map((part) => part.trim());
+  const candidate = hops[hops.length - trustedProxies];
+  return candidate && net.isIP(candidate) ? candidate : direct;
 }
 
 export function isLocalBinding(host: string): boolean {
@@ -381,12 +421,36 @@ function extractBearer(req: http.IncomingMessage): string | undefined {
   return match?.[1]?.trim();
 }
 
+const DEVICE_COOKIE = 'esc_device';
+
+/** The mark of a browser its owner has signed in with, see `issueDeviceToken`. */
+function readDeviceCookie(req: http.IncomingMessage): string | undefined {
+  const cookies = (req.headers.cookie ?? '').split(';').map((part) => part.trim());
+  return cookies.find((part) => part.startsWith(`${DEVICE_COOKIE}=`))?.slice(DEVICE_COOKIE.length + 1);
+}
+
+function setDeviceCookie(res: http.ServerResponse, token: string, publicOrigin?: string): void {
+  const secure = publicOrigin?.startsWith('https:') ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${DEVICE_COOKIE}=${token}; Path=/api/auth; Max-Age=${DEVICE_TTL_SECONDS}; HttpOnly; SameSite=Strict${secure}`,
+  );
+}
+
+/** What a connected computer may report: how often each command ran, under a one-time id. */
+const UsageReportSchema = z.strictObject({
+  id: z.uuid(),
+  commands: z
+    .record(z.string().regex(/^[a-z][a-z-]{0,40}$/), z.number().int().min(1).max(1_000_000))
+    .refine((commands) => Object.keys(commands).length <= 100),
+});
+
 export function authenticate(
   req: http.IncomingMessage,
   staticToken: string | undefined,
   projectRoot: string,
   fallbackToken?: string,
-): { ok: boolean; keyId?: string; role?: KeyRole; message?: string } {
+): { ok: boolean; keyId?: string; role?: KeyRole; customer?: boolean; message?: string } {
   const token = extractBearer(req) || fallbackToken;
 
   if (token && staticToken && timingSafeStringEqual(token, staticToken)) {
@@ -402,7 +466,7 @@ export function authenticate(
     return { ok: false, message: 'Invalid or expired Esc MCP key' };
   }
 
-  return { ok: true, keyId: key.id, role: keyRole(key) };
+  return { ok: true, keyId: key.id, role: keyRole(key), customer: isCustomerKey(key) };
 }
 
 export function requiresAuth(
@@ -432,7 +496,8 @@ export function requiresAuth(
   if (
     pathname === '/api/auth/me' ||
     pathname === '/api/auth/cli-token' ||
-    pathname === '/api/auth/change-password'
+    pathname === '/api/auth/change-password' ||
+    pathname.startsWith('/api/account/')
   )
     return true;
   if (context.requireApiKey) return true;
@@ -496,31 +561,15 @@ function readLatestRevision(projectRoot: string): string {
   return 'rev-0';
 }
 
-function encodeWsTextFrame(text: string): Buffer {
-  const payload = Buffer.from(text, 'utf-8');
-  const len = payload.length;
-  if (len < 126) {
-    const frame = Buffer.allocUnsafe(2 + len);
-    frame[0] = 0x81;
-    frame[1] = len;
-    payload.copy(frame, 2);
-    return frame;
-  }
-  if (len < 65536) {
-    const frame = Buffer.allocUnsafe(4 + len);
-    frame[0] = 0x81;
-    frame[1] = 126;
-    frame.writeUInt16BE(len, 2);
-    payload.copy(frame, 4);
-    return frame;
-  }
-  const frame = Buffer.allocUnsafe(10 + len);
-  frame[0] = 0x81;
-  frame[1] = 127;
-  frame.writeBigUInt64BE(BigInt(len), 2);
-  payload.copy(frame, 10);
-  return frame;
+/** Records an unexpected failure for whoever runs the server. The caller only sees a plain message. */
+function logServerError(operation: string, requestId: string, error: unknown): void {
+  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  console.error(`[esc serve] ${new Date().toISOString()} ${operation} failed (request ${requestId}): ${detail}`);
 }
+
+/** Files in .esc that hold accounts, keys or usage. A change to one is not a map update. */
+const PRIVATE_STATE_FILE =
+  /^(?:keys|users|sessions|password-resets|billing|usage-batches|audit|daemon|cli-gate|razorpay)|\.(?:lock|tmp)$/;
 
 export function appendAudit(projectRoot: string, entry: AuditEntry): void {
   try {
@@ -550,6 +599,7 @@ export async function createEscServer(
   options: ServeOptions = {},
 ): Promise<ServeHandle> {
   const limiter = new RateLimiter(options.rateLimitPerMinute ?? 120);
+  const trustedProxies = resolveTrustedProxyCount();
   const projectRoot = path.resolve(options.projectRoot ?? process.cwd());
   workspacePath(projectRoot, '.esc');
   const config = loadConfig({}, projectRoot);
@@ -571,12 +621,25 @@ export async function createEscServer(
   const localBinding = isLocalBinding(host);
   const allowWrite = options.allowWrite ?? false;
   const staticToken = options.token || process.env.ESC_API_KEY?.trim() || undefined;
-  const keysAtStartup = loadKeys(projectRoot);
+  const keysFileExists = () =>
+    fs.existsSync(path.join(projectRoot, '.esc', 'keys.json'));
+  /** The saved keys, or null when they are damaged. Then a sign-in is still required. */
+  const readKeys = () => {
+    try {
+      return loadKeys(projectRoot);
+    } catch (error) {
+      if (error instanceof KeyStoreError) return null;
+      throw error;
+    }
+  };
+  const keysAtStartup = readKeys();
+  if (!keysAtStartup) console.error(`[esc serve] ${new KeyStoreError().message}`);
+  const hadKeysAtStartup = keysAtStartup === null || keysAtStartup.length > 0;
 
   if (
     !localBinding &&
     !staticToken &&
-    keysAtStartup.length === 0 &&
+    !hadKeysAtStartup &&
     !verifyIdentity
   ) {
     db.close();
@@ -585,32 +648,11 @@ export async function createEscServer(
     );
   }
 
-  const sseClients = new Set<http.ServerResponse>();
-  const wsClients = new Set<stream.Duplex>();
-
-  const broadcastLiveEvent = (event: string, data: Record<string, unknown> = {}) => {
-    const ts = new Date().toISOString();
-    const ssePayload = `event: ${event}\ndata: ${JSON.stringify({ ...data, ts })}\n\n`;
-    for (const client of sseClients) {
-      try {
-        if (!client.writableEnded) {
-          client.write(ssePayload);
-        }
-      } catch {
-        sseClients.delete(client);
-      }
-    }
-    const wsFrame = encodeWsTextFrame(JSON.stringify({ event, data, ts }));
-    for (const sock of wsClients) {
-      try {
-        if (!sock.destroyed && sock.writable) {
-          sock.write(wsFrame);
-        }
-      } catch {
-        wsClients.delete(sock);
-      }
-    }
-  };
+  const liveClients = new LiveClients();
+  const connectedEvent = () => ({
+    revision: readLatestRevision(projectRoot),
+    nodesCount: db.getNodes3D().length,
+  });
 
   let fsWatcher: fs.FSWatcher | undefined;
   let fsDebounce: ReturnType<typeof setTimeout> | undefined;
@@ -620,10 +662,10 @@ export async function createEscServer(
       fsWatcher = fs.watch(escMetaDir, (_evt, filename) => {
         if (!filename) return;
         const f = String(filename);
-        if (f.includes('audit.log') || f.includes('daemon.')) return;
+        if (PRIVATE_STATE_FILE.test(f)) return;
         if (fsDebounce) clearTimeout(fsDebounce);
         fsDebounce = setTimeout(() => {
-          broadcastLiveEvent('graph_updated', {
+          liveClients.broadcast('graph_updated', {
             revision: readLatestRevision(projectRoot),
             trigger: f,
           });
@@ -637,15 +679,7 @@ export async function createEscServer(
     // Live file watching is optional when .esc is absent
   }
 
-  const heartbeatTimer = setInterval(() => {
-    for (const client of sseClients) {
-      try {
-        if (!client.writableEnded) client.write(': heartbeat\n\n');
-      } catch {
-        sseClients.delete(client);
-      }
-    }
-  }, 15_000);
+  const heartbeatTimer = setInterval(() => liveClients.heartbeat(), 15_000);
   if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
 
   const handleRequest = async (
@@ -661,7 +695,11 @@ export async function createEscServer(
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = resolveClientIp(
+      req.socket.remoteAddress,
+      req.headers['x-forwarded-for'],
+      trustedProxies,
+    );
     const method = req.method || 'GET';
     let pathname = '/';
     let searchParams = new URLSearchParams();
@@ -727,7 +765,8 @@ export async function createEscServer(
       return;
     }
 
-    const keys = loadKeys(projectRoot);
+    const savedKeys = readKeys();
+    const keys = savedKeys ?? [];
     const accountAllowedPaths = new Set([
       '/api/auth/me',
       '/api/auth/cli-token',
@@ -741,11 +780,7 @@ export async function createEscServer(
       requiresAuth(pathname, method, {
         token: staticToken,
         localBinding,
-        keysCount: Math.max(
-          keys.length,
-          keysAtStartup.length,
-          fs.existsSync(path.join(projectRoot, '.esc', 'keys.json')) ? 1 : 0,
-        ),
+        keysCount: hadKeysAtStartup || keysFileExists() ? 1 : 0,
         requireApiKey: config.requireApiKey || Boolean(verifyIdentity),
       })
     ) {
@@ -771,7 +806,7 @@ export async function createEscServer(
         keyId = auth.keyId;
         role = auth.role;
 
-        if (!authorizeRoute(role, pathname, method)) {
+        if (!authorizeRoute(role, pathname, method, auth.customer)) {
           sendJson(res, 403, { error: 'Insufficient permissions' });
           return;
         }
@@ -780,7 +815,8 @@ export async function createEscServer(
           keyId &&
           keyId !== 'static' &&
           !pathname.startsWith('/api/keys') &&
-          !pathname.startsWith('/api/billing/')
+          !pathname.startsWith('/api/billing/') &&
+          !pathname.startsWith('/api/account/')
         ) {
           const targetKey = keys.find((k) => k.id === keyId);
           if (targetKey) {
@@ -832,6 +868,7 @@ export async function createEscServer(
             authRequired:
               Boolean(staticToken) ||
               !localBinding ||
+              savedKeys === null ||
               keys.length > 0 ||
               Boolean(verifyIdentity) ||
               config.requireApiKey,
@@ -841,23 +878,35 @@ export async function createEscServer(
       }
 
       if (pathname === '/api/events' && method === 'GET') {
+        if (!liveClients.hasRoomFor(ip)) {
+          res.setHeader('Retry-After', '60');
+          throw new HttpError(503, 'Too many live connections. Close some and try again.');
+        }
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
           Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
         });
-        sseClients.add(res);
-        res.write(
-          `event: connected\ndata: ${JSON.stringify({
-            revision: readLatestRevision(projectRoot),
-            nodesCount: db.getNodes3D().length,
-            ts: new Date().toISOString(),
-          })}\n\n`,
-        );
-        req.on('close', () => {
-          sseClients.delete(res);
-        });
+        const client: LiveClient = {
+          ip,
+          role,
+          keyId,
+          unsent: () => res.writableLength,
+          send: (event, data, ts) => {
+            res.write(`event: ${event}\ndata: ${JSON.stringify({ ...data, ts })}\n\n`);
+          },
+          heartbeat: () => {
+            if (res.destroyed || res.writableEnded) return false;
+            res.write(': heartbeat\n\n');
+            return true;
+          },
+          close: () => res.destroy(),
+        };
+        res.on('close', () => liveClients.delete(client));
+        res.on('error', () => liveClients.delete(client));
+        liveClients.add(client);
+        client.send('connected', connectedEvent(), new Date().toISOString());
         return;
       }
 
@@ -919,10 +968,8 @@ export async function createEscServer(
             id: config.projectId,
             name: projectName,
             path: root,
-            status: 'synchronized',
-            branch: 'main',
+            ...readProjectStatus(projectRoot, config),
             revision: readLatestRevision(projectRoot),
-            lastSync: new Date().toISOString(),
             metrics: {
               filesCount: dbFiles.size,
               symbolsCount: symbols.length,
@@ -964,15 +1011,17 @@ export async function createEscServer(
       }
 
       if (pathname === '/api/history' && method === 'GET') {
-        const limitRaw = searchParams.get('limit');
-        const kindRaw = searchParams.get('kind');
-        const allowedKinds = new Set(['ledger', 'revision', 'task', 'decision', 'handoff']);
+        let filter: ReturnType<typeof readHistoryFilter>;
+        try {
+          filter = readHistoryFilter(searchParams.get('kind'), searchParams.get('limit'));
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message);
+        }
         const historyReport = new WorkHistoryService(projectRoot).query({
           target: searchParams.get('target') || undefined,
           agentId: searchParams.get('agent') || undefined,
           taskId: searchParams.get('task') || undefined,
-          kind: kindRaw && allowedKinds.has(kindRaw) ? (kindRaw as any) : undefined,
-          limit: limitRaw ? Number(limitRaw) : undefined,
+          ...filter,
         });
         sendJson(res, 200, historyReport);
         return;
@@ -1010,7 +1059,7 @@ export async function createEscServer(
           preferredRole,
           rawTtl * 1000,
         );
-        broadcastLiveEvent('jobs_updated', { action: 'claim', agentId });
+        liveClients.broadcast('jobs_updated', { action: 'claim', agentId });
         sendJson(res, 200, claimResult);
         return;
       }
@@ -1025,7 +1074,7 @@ export async function createEscServer(
           body.claimId,
           body.handoffData,
         );
-        broadcastLiveEvent('jobs_updated', { action: 'complete', claimId: body.claimId });
+        liveClients.broadcast('jobs_updated', { action: 'complete', claimId: body.claimId });
         sendJson(res, 200, completeResult);
         return;
       }
@@ -1036,7 +1085,7 @@ export async function createEscServer(
           sendJson(res, 400, { error: 'Query parameter is required' });
           return;
         }
-        const result = computeBlastRadius(query, db);
+        const result = computeBlastRadius(query, db, projectRoot);
         if (!result) {
           sendJson(res, 404, { error: `No symbol matching '${query}' found` });
           return;
@@ -1067,6 +1116,7 @@ export async function createEscServer(
             { name: body.name, email: body.email, password: body.password },
             projectRoot,
           );
+          setDeviceCookie(res, result.deviceToken, publicOrigin);
           sendJson(res, 201, {
             user: result.user,
             token: result.sessionToken,
@@ -1088,9 +1138,10 @@ export async function createEscServer(
         const body = await readJsonBody(req);
         try {
           const result = loginUser(
-            { email: body.email, password: body.password, ip },
+            { email: body.email, password: body.password, ip, deviceToken: readDeviceCookie(req) },
             projectRoot,
           );
+          setDeviceCookie(res, result.deviceToken, publicOrigin);
           sendJson(res, 200, {
             user: result.user,
             token: result.sessionToken,
@@ -1110,7 +1161,8 @@ export async function createEscServer(
 
       if (pathname === '/api/auth/logout' && method === 'POST') {
         revokeUserSession(bearerHeaderToken, projectRoot);
-        res.setHeader('Clear-Site-Data', '"cookies", "storage", "cache"');
+        // The only cookie marks a known browser and gives no access, so it stays
+        res.setHeader('Clear-Site-Data', '"storage", "cache"');
         sendJson(res, 200, { success: true });
         return;
       }
@@ -1176,6 +1228,7 @@ export async function createEscServer(
             { token: body.token, newPassword: body.newPassword },
             projectRoot,
           );
+          setDeviceCookie(res, result.deviceToken, publicOrigin);
           sendJson(res, 200, {
             ok: result.ok,
             message: 'Password updated. Sign in with your new password.',
@@ -1208,6 +1261,7 @@ export async function createEscServer(
             },
             projectRoot,
           );
+          setDeviceCookie(res, result.deviceToken, publicOrigin);
           sendJson(res, 200, { ok: result.ok, message: 'Password updated.' });
         } catch (err) {
           if (err instanceof AuthError) {
@@ -1252,10 +1306,7 @@ export async function createEscServer(
 
         const billing = getOrInitBilling(targetKeyMeta, projectRoot);
         const quota = checkQuota(targetKeyMeta, projectRoot);
-        const recentActivity = readBillingAudit(100, projectRoot)
-          .filter((entry) => entry.keyId === targetKeyMeta!.id)
-          .slice(-8)
-          .reverse();
+        const recentActivity = readBillingAudit(8, projectRoot, targetKeyMeta.id).reverse();
         sendJson(res, 200, {
           keyId: targetKeyMeta.id,
           keyName: targetKeyMeta.name,
@@ -1263,6 +1314,40 @@ export async function createEscServer(
           billing,
           quota,
           recentActivity,
+        });
+        return;
+      }
+
+      if (
+        (pathname === '/api/account/plan' && method === 'GET') ||
+        (pathname === '/api/account/usage' && method === 'POST')
+      ) {
+        const accountKey = bearerHeaderToken && findKeyByToken(bearerHeaderToken, projectRoot);
+        if (!accountKey) throw new HttpError(403, 'Use a key created on the Usage page.');
+
+        if (method === 'POST') {
+          const report = UsageReportSchema.safeParse(await readJsonBody(req));
+          if (!report.success) throw new HttpError(400, 'The usage report is not valid.');
+          recordReportedUsage(
+            accountKey.id,
+            report.data.id,
+            Object.entries(report.data.commands).map(([command, times]) => ({
+              op: `cli:${command}`,
+              amount: usageCost(command) * times,
+            })),
+            projectRoot,
+          );
+          liveClients.broadcast('billing_updated', { action: 'usage', keyId: accountKey.id }, accountKey.id);
+        }
+
+        const current = findKeyByToken(bearerHeaderToken!, projectRoot) ?? accountKey;
+        const plan = getOrInitBilling(current, projectRoot);
+        sendJson(res, 200, {
+          tier: plan.tier,
+          status: plan.status,
+          remaining: plan.creditsRemaining,
+          quota: plan.creditsMonthlyQuota,
+          periodEnd: plan.currentPeriodEnd,
         });
         return;
       }
@@ -1312,7 +1397,7 @@ export async function createEscServer(
           successUrl,
           cancelUrl,
         });
-        broadcastLiveEvent('billing_updated', { action: 'checkout', tier, keyId: targetKeyId });
+        liveClients.broadcast('billing_updated', { action: 'checkout', tier, keyId: targetKeyId }, targetKeyId);
         sendJson(res, 200, session);
         return;
       }
@@ -1354,7 +1439,7 @@ export async function createEscServer(
 
       if (pathname === '/api/billing/topup' && method === 'POST') {
         const provider = getBillingProvider(projectRoot);
-        if (provider.name !== 'simulated') {
+        if (provider.name !== 'simulated' || accountServer()) {
           throw new HttpError(
             409,
             'Live credit top-ups require a verified payment workflow',
@@ -1389,7 +1474,7 @@ export async function createEscServer(
 
         const result = await provider.topUp(keyId, amountUsd);
         if (result.success) {
-          broadcastLiveEvent('billing_updated', { action: 'topup', keyId, creditsAdded: result.creditsAdded });
+          liveClients.broadcast('billing_updated', { action: 'topup', keyId, creditsAdded: result.creditsAdded }, keyId);
         }
         sendJson(res, result.success ? 200 : 400, result);
         return;
@@ -1438,7 +1523,7 @@ export async function createEscServer(
           projectRoot,
           requestedRole,
         );
-        broadcastLiveEvent('keys_updated', { action: 'generate', keyId: result.metadata.id });
+        liveClients.broadcast('keys_updated', { action: 'generate', keyId: result.metadata.id }, result.metadata.id);
         sendJson(res, 200, result);
         return;
       }
@@ -1451,7 +1536,7 @@ export async function createEscServer(
         }
         const revoked = revokeKey(body.keyId, projectRoot);
         if (revoked) {
-          broadcastLiveEvent('keys_updated', { action: 'revoke', keyId: body.keyId });
+          liveClients.broadcast('keys_updated', { action: 'revoke', keyId: body.keyId }, body.keyId);
         }
         sendJson(res, 200, { success: revoked });
         return;
@@ -1552,21 +1637,43 @@ export async function createEscServer(
 
       sendJson(res, 404, { error: 'Endpoint not found', pathname });
     } catch (error) {
-      const status = error instanceof HttpError ? error.statusCode : 500;
-      const message =
-        error instanceof HttpError ? error.message : 'Internal server error';
-      sendJson(res, status, { error: message });
+      if (error instanceof HttpError) {
+        sendJson(res, error.statusCode, { error: error.message });
+        return;
+      }
+      sendFailure(res, `${method} ${pathname}`, requestId, error);
+    }
+  };
+
+  const sendFailure = (
+    res: http.ServerResponse,
+    operation: string,
+    requestId: string,
+    error: unknown,
+  ) => {
+    // An account problem already carries its own plain message
+    if (error instanceof AuthError) {
+      sendJson(res, error.statusCode, { error: error.message });
+      return;
+    }
+    logServerError(operation, requestId, error);
+    if (error instanceof KeyStoreError) {
+      sendJson(res, 503, { error: 'Accounts are unavailable right now. Please contact support.' });
+    } else if (res.headersSent) {
+      res.destroy();
+    } else {
+      sendJson(res, 500, { error: 'Internal server error' });
     }
   };
 
   const server = http.createServer((req, res) => {
-    void handleRequest(req, res).catch(() => {
-      if (res.headersSent) res.destroy();
-      else sendJson(res, 500, { error: 'Internal server error' });
+    void handleRequest(req, res).catch((error) => {
+      const operation = `${req.method} ${(req.url ?? '/').split('?')[0]}`;
+      sendFailure(res, operation, String(res.getHeader('X-Request-ID') ?? 'unknown'), error);
     });
   });
 
-  server.on('upgrade', async (req, socket) => {
+  server.on('upgrade', async (req, socket, head) => {
     const failUpgrade = (statusLine: string) => {
       try {
         socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`);
@@ -1578,6 +1685,12 @@ export async function createEscServer(
       if (parsed.pathname !== '/ws') {
         return failUpgrade('404 Not Found');
       }
+      const ip = resolveClientIp(
+        req.socket.remoteAddress,
+        req.headers['x-forwarded-for'],
+        trustedProxies,
+      );
+      if (!limiter.allow(ip)) return failUpgrade('429 Too Many Requests');
       const origin = req.headers.origin;
       const hostHeader = req.headers.host;
       const { allowedOrigins } = resolveConfiguredOrigins();
@@ -1587,17 +1700,14 @@ export async function createEscServer(
       if (localBinding && !isLocalOrigin(`http://${hostHeader || ''}`)) {
         return failUpgrade('403 Forbidden');
       }
-      const currentKeys = loadKeys(projectRoot);
       const tokenParam = parsed.searchParams.get('token') || undefined;
+      let role: KeyRole | undefined;
+      let keyId: string | undefined;
       if (
         requiresAuth('/ws', 'GET', {
           token: staticToken,
           localBinding,
-          keysCount: Math.max(
-            currentKeys.length,
-            keysAtStartup.length,
-            fs.existsSync(path.join(projectRoot, '.esc', 'keys.json')) ? 1 : 0,
-          ),
+          keysCount: hadKeysAtStartup || keysFileExists() ? 1 : 0,
           requireApiKey: config.requireApiKey || Boolean(verifyIdentity),
         })
       ) {
@@ -1608,11 +1718,17 @@ export async function createEscServer(
         if (!auth.ok) {
           return failUpgrade('401 Unauthorized');
         }
+        if (!authorizeRoute(auth.role, '/ws', 'GET', auth.customer)) {
+          return failUpgrade('403 Forbidden');
+        }
+        role = auth.role;
+        keyId = auth.keyId;
       }
       const wsKey = req.headers['sec-websocket-key'];
       if (typeof wsKey !== 'string' || !wsKey) {
         return failUpgrade('400 Bad Request');
       }
+      if (!liveClients.hasRoomFor(ip)) return failUpgrade('503 Service Unavailable');
       const acceptKey = crypto
         .createHash('sha1')
         .update(`${wsKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
@@ -1627,23 +1743,45 @@ export async function createEscServer(
           '',
         ].join('\r\n'),
       );
-      wsClients.add(socket);
-      socket.write(
-        encodeWsTextFrame(
-          JSON.stringify({
-            event: 'connected',
-            data: {
-              revision: readLatestRevision(projectRoot),
-              nodesCount: db.getNodes3D().length,
-            },
-            ts: new Date().toISOString(),
-          }),
-        ),
+      let answered = true;
+      const client: LiveClient = {
+        ip,
+        role,
+        keyId,
+        unsent: () => socket.writableLength,
+        send: (event, data, ts) => {
+          socket.write(encodeFrame(JSON.stringify({ event, data, ts })));
+        },
+        heartbeat: () => {
+          // Nothing came back since the last ping, so the other side is gone
+          if (!answered || socket.destroyed) return false;
+          answered = false;
+          socket.write(pingFrame());
+          return true;
+        },
+        close: () => socket.destroy(),
+      };
+      const readFrames = createFrameReader(
+        (frame) => socket.write(frame),
+        () => { answered = true; },
       );
-      socket.on('close', () => wsClients.delete(socket));
-      socket.on('error', () => wsClients.delete(socket));
-    } catch {
-      failUpgrade('500 Internal Server Error');
+      const receive = (chunk: Buffer) => {
+        if (readFrames(chunk)) return;
+        socket.off('data', receive);
+        liveClients.delete(client);
+        socket.end();
+      };
+      socket.on('close', () => liveClients.delete(client));
+      socket.on('error', () => liveClients.delete(client));
+      // The other side left without a close frame; finish our half so its place is freed
+      socket.on('end', () => socket.end());
+      socket.on('data', receive);
+      liveClients.add(client);
+      client.send('connected', connectedEvent(), new Date().toISOString());
+      if (head.length > 0) receive(head);
+    } catch (error) {
+      logServerError('GET /ws', 'live connection', error);
+      failUpgrade(error instanceof KeyStoreError ? '503 Service Unavailable' : '500 Internal Server Error');
     }
   });
 
@@ -1694,14 +1832,7 @@ export async function createEscServer(
         clearInterval(heartbeatTimer);
         if (fsDebounce) clearTimeout(fsDebounce);
         try { fsWatcher?.close(); } catch {}
-        for (const client of sseClients) {
-          try { client.end(); } catch {}
-        }
-        sseClients.clear();
-        for (const sock of wsClients) {
-          try { sock.destroy(); } catch {}
-        }
-        wsClients.clear();
+        liveClients.closeAll();
         if (!server.listening) {
           db.close();
           resolve();
@@ -1790,24 +1921,29 @@ export async function cmdServe(options: ServeOptions = {}): Promise<void> {
     fs.closeSync(outLog);
     fs.closeSync(errLog);
 
-    if (child.pid) {
-      fs.writeFileSync(pidFile, String(child.pid), 'utf-8');
-      console.log(
-        `[esc serve] Esc daemon spawned in background (PID: ${child.pid}).`,
-      );
-      console.log(`[esc serve] Logs: ${logFile}`);
-      console.log(`[esc serve] Stop with: esc serve --stop`);
-      child.unref();
-      process.exit(0);
-    } else {
-      throw new Error('Failed to spawn background daemon process.');
+    // The server writes its own number to this file once it answers requests
+    let ended = !child.pid;
+    child.once('error', () => (ended = true));
+    child.once('exit', () => (ended = true));
+    const isReady = () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf-8').trim() === String(child.pid);
+    const deadline = Date.now() + 60_000;
+    while (!ended && !isReady() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    if (ended || !isReady()) {
+      if (!ended) child.kill();
+      throw new Error(`The background server could not start. See why in ${logFile}`);
+    }
+    console.log(`[esc serve] Esc is running in the background (PID: ${child.pid}).`);
+    console.log(`[esc serve] Logs: ${logFile}`);
+    console.log(`[esc serve] Stop with: esc serve --stop`);
+    child.unref();
+    process.exit(0);
   }
 
+  const handle = await createEscServer(options);
   fs.mkdirSync(escDir, { recursive: true });
   fs.writeFileSync(pidFile, String(process.pid), 'utf-8');
-
-  const handle = await createEscServer(options);
   const displayHost = handle.host === '0.0.0.0' ? 'localhost' : handle.host;
 
   console.log(`\n=== Esc Live Daemon & API Server Active ===`);

@@ -92,24 +92,22 @@ describe('Esc Enhancements & Resilience Suite', () => {
     expect(finalKeys[0].billing!.creditsRemaining).toBe(initialCredits - totalOps)
   })
 
-  it('self-heals corrupted keys.json storage gracefully without crashing', () => {
+  it('refuses a corrupted keys.json and leaves it untouched instead of starting over', () => {
     const keysFile = path.join(tmpDir, '.esc', 'keys.json')
 
     // Corrupt keys.json with invalid JSON
     fs.writeFileSync(keysFile, 'MALFORMED_JSON_CONTENT_{{[[', 'utf-8')
 
-    // loadKeys should handle gracefully, return empty, and preserve backup
-    const loaded = loadKeys(tmpDir)
-    expect(loaded).toEqual([])
-    expect(fs.existsSync(`${keysFile}.bak`)).toBe(true)
+    // Treating it as empty would let the next save replace every key and paid plan
+    expect(() => loadKeys(tmpDir)).toThrow(/keys\.json\) is damaged/)
+    expect(() => generateKey('New Key', undefined, tmpDir)).toThrow(/is damaged/)
+    expect(() => saveKeys([], tmpDir)).toThrow(/is damaged/)
+    expect(fs.readFileSync(keysFile, 'utf-8')).toBe('MALFORMED_JSON_CONTENT_{{[[')
 
-    // Generating a new key should recreate valid keys storage
-    const { metadata } = generateKey('Self-Healed Key', undefined, tmpDir)
-    expect(metadata.id).toBeDefined()
-
-    const reloaded = loadKeys(tmpDir)
-    expect(reloaded.length).toBe(1)
-    expect(reloaded[0].name).toBe('Self-Healed Key')
+    // Moving the damaged file away starts a new one
+    fs.renameSync(keysFile, `${keysFile}.damaged`)
+    generateKey('New Key', undefined, tmpDir)
+    expect(loadKeys(tmpDir).map((k) => k.name)).toEqual(['New Key'])
   })
 
   it('enforces HTTP 402 Payment Required on REST and MCP endpoints when quota is exhausted or payment past_due', async () => {

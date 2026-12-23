@@ -4,8 +4,14 @@ export { contentHash, fileHash, symbolHash } from './core/hashing'
 export { UserError, ConfigError, ParseError, StoreError, ProviderError, PermissionError } from './core/types'
 export { ErrorTaxonomy, EscError, type ErrorCode, type StandardErrorResponse } from './core/errorTaxonomy'
 export { Ledger, LedgerEvent } from './core/ledger'
+export { withFileLock } from './core/file-lock'
+export { currentBranch } from './core/git'
+export { isMapCurrent } from './pipeline/pipeline'
+export { GraphSearch, type SearchHit, type SearchItem } from './retrieval/search'
 export {
   WorkHistoryService,
+  WORK_HISTORY_KINDS,
+  readHistoryFilter,
   type WorkHistoryKind,
   type WorkHistoryEntry,
   type WorkHistoryFilter,
@@ -248,6 +254,7 @@ export {
 // Concurrency and Multi-Agent leases
 export {
   ConcurrencyManager,
+  resourcesOverlap,
   type AdvisoryLease,
   type LeaseResult,
   type SessionRecord,

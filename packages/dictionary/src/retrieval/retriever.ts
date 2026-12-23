@@ -6,6 +6,8 @@ import { TokenEconomy } from '../token'
 import { fileHash } from '../core/hashing'
 import { ProvenanceClass, VerificationStatus } from '../model/evidence'
 import { classifyTask, TaskFamily } from './classifier'
+import { GraphSearch } from './search'
+import { queryWords } from './words'
 import { Node, isFileNode } from '../model/node-types'
 
 export interface ContextItemEnvelope {
@@ -48,6 +50,8 @@ export interface RetrievalOptions {
   maxDepth?: number
   seenIds?: string[]
   domains?: string[]
+  /** Other words for what is asked, see `GraphSearch.search`. */
+  related?: string[]
 }
 
 export class TaskAwareRetriever {
@@ -82,26 +86,8 @@ export class TaskAwareRetriever {
     const classification = classifyTask(request)
     const taskType = classification.family
 
-    // 2. Keyword Candidate Retrieval
-    const keywords = request
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((k) => k.length > 2)
-
-    const tokenizeNodeText = (raw: string): Set<string> => {
-      const tokens = new Set<string>()
-      for (const part of raw.split(/[^a-zA-Z0-9]+/)) {
-        if (!part) continue
-        tokens.add(part.toLowerCase())
-        // Split camelCase / PascalCase identifiers (e.g. AgentBridge -> agent, bridge; syncState -> sync, state)
-        const subParts = part.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(' ')
-        for (const sp of subParts) {
-          if (sp) tokens.add(sp)
-        }
-      }
-      return tokens
-    }
-
+    // 2. Candidate Retrieval
+    const keywords = queryWords(request)
     const allNodes = this.store.getNodes()
     const allEdges = this.store.getEdges()
     const nodeById = new Map<string, Node>(allNodes.map((n) => [n.id, n]))
@@ -129,81 +115,12 @@ export class TaskAwareRetriever {
 
     const candidateMap = new Map<string, ScoredCandidate>()
 
-    for (const node of allNodes) {
-      const nAny = node as any
-      const rawNodeText = [
-        node.id,
-        node.kind,
-        nAny.name,
-        nAny.path,
-        nAny.method,
-        nAny.signature,
-        nAny.title,
-        nAny.description,
-        nAny.purpose?.text,
-        nAny.text,
-        nAny.rationale,
-        nAny.trigger,
-        Array.isArray(nAny.steps) ? nAny.steps.join(' ') : '',
-        Array.isArray(nAny.linkedNodes) ? nAny.linkedNodes.join(' ') : '',
-        nAny.file,
-      ]
-        .filter(Boolean)
-        .join(' ')
-      const nodeTextLower = rawNodeText.toLowerCase()
-      const nodeTokens = tokenizeNodeText(rawNodeText)
-      let score = 0
-      const matchedKeywords: string[] = []
-
-      for (const kw of keywords) {
-        if (nodeTokens.has(kw)) {
-          score += 12
-          matchedKeywords.push(kw)
-        } else if (kw.length >= 6 && nodeTextLower.includes(kw)) {
-          score += 6
-          matchedKeywords.push(kw)
-        }
-      }
-
-      if (matchedKeywords.length > 0) {
-        const reasons: string[] = matchedKeywords.map((k) => `match:${k}`)
-
-        // Living memory decision nodes carry high architectural relevance
-        if (node.kind === 'decision') {
-          score += 15
-          reasons.push('memory:decision')
-        }
-
-        // Task affinity bonus (§ 7.2)
-        if (taskType === 'api_change' && (node.kind === 'route' || node.kind === 'symbol')) {
-          score += 25
-          reasons.push('profile:api_target')
-        } else if (taskType === 'database_change' && (node.kind === 'datastore' || node.kind === 'symbol')) {
-          score += 25
-          reasons.push('profile:db_target')
-        } else if (taskType === 'ui_change' && (node.id.includes('ui') || node.id.includes('view') || node.kind === 'route')) {
-          score += 25
-          reasons.push('profile:ui_target')
-        } else if (taskType === 'test_work' && node.kind === 'test') {
-          score += 30
-          reasons.push('profile:test_target')
-        } else if (taskType === 'bug_fix' && (node.kind === 'symbol' || node.kind === 'flow')) {
-          score += 20
-          reasons.push('profile:bug_fix_target')
-        }
-
-        // Source-vs-artifact priority: favor real repository modules over audit/fixture/bench scripts
-        const nodePath = String(nAny.path || nAny.file || node.id).toLowerCase()
-        if (/(?:^|[:\/])(?:esc-audit-[^/]+|fixtures|bench)(?:\/|$)/.test(nodePath)) {
-          score = Math.max(1, score - 15)
-          reasons.push('deprioritize:fixture_or_audit')
-        } else if (/(?:^|[:\/])(?:packages|src|app|services|workers)(?:\/|$)/.test(nodePath)) {
-          score += 8
-          reasons.push('priority:source_module')
-        }
-
-        candidateMap.set(node.id, { node, score, reasons })
-      }
+    const byDomain = opts.domains && opts.domains.length > 0
+    for (const { item, score, matched } of new GraphSearch(this.projectRoot, this.store).search(request, byDomain ? 400 : 60, opts.related)) {
+      if (item.kind === 'claim') continue // Added after the code they are about
+      const reasons = matched.map((word) => `match:${word}`)
+      const boost = this.taskBoost(item, taskType, reasons)
+      candidateMap.set(item.id, { node: item, score: score * boost, reasons })
     }
 
     // 3. Multi-hop Graph Neighborhood Expansion (§ 7.2)
@@ -221,7 +138,7 @@ export class TaskAwareRetriever {
             if (otherNode) {
               const expanded: ScoredCandidate = {
                 node: otherNode,
-                score: Math.max(1, Math.floor(candidate.score * Math.pow(0.6, hop))),
+                score: candidate.score * Math.pow(0.4, hop),
                 reasons: [`graph_expansion:${edge.kind}:hop${hop}`],
               }
               candidateMap.set(otherId, expanded)
@@ -266,6 +183,18 @@ export class TaskAwareRetriever {
         continue
       }
 
+      const itemCard = {
+        id: candidate.node.id,
+        kind: candidate.node.kind,
+        details: candidate.node,
+      }
+
+      const itemJson = JSON.stringify(itemCard)
+      if (!tokenEconomy.consume(itemJson)) {
+        omittedCount++
+        continue
+      }
+
       // Check freshness if file node
       let verification: VerificationStatus = 'source_verified'
       let freshnessBucket: 'fresh' | 'stale' | 'unverified' = 'fresh'
@@ -304,31 +233,20 @@ export class TaskAwareRetriever {
         evidenceRefs.push(`evidence:ast:${candidate.node.id}`)
       }
 
-      const itemCard = {
-        id: candidate.node.id,
-        kind: candidate.node.kind,
-        details: candidate.node,
-      }
+      if (freshnessBucket === 'stale') staleCount++
+      else if (freshnessBucket === 'unverified') unverifiedCount++
+      else freshCount++
 
-      const itemJson = JSON.stringify(itemCard)
-      if (tokenEconomy.consume(itemJson)) {
-        if (freshnessBucket === 'stale') staleCount++
-        else if (freshnessBucket === 'unverified') unverifiedCount++
-        else freshCount++
-
-        items.push({
-          node_id: candidate.node.id,
-          rank: rank++,
-          reason: candidate.reasons,
-          evidence_refs: evidenceRefs,
-          provenance: (candidate.node.source as ProvenanceClass) || 'parsed',
-          verification,
-          card: itemCard,
-        })
-        seenSet.add(candidate.node.id)
-      } else {
-        omittedCount++
-      }
+      items.push({
+        node_id: candidate.node.id,
+        rank: rank++,
+        reason: candidate.reasons,
+        evidence_refs: evidenceRefs,
+        provenance: (candidate.node.source as ProvenanceClass) || 'parsed',
+        verification,
+        card: itemCard,
+      })
+      seenSet.add(candidate.node.id)
     }
 
     // Surface matching AgentBridge inferred claims within remaining budget
@@ -419,6 +337,20 @@ export class TaskAwareRetriever {
       ],
       next_action: nextAction,
     }
+  }
+
+  /** Small preferences by kind of task. They settle close calls and never outrank a better match. */
+  private taskBoost(node: Node, task: TaskFamily, reasons: string[]): number {
+    const prefer = (reason: string, boost: number) => {
+      reasons.push(reason)
+      return boost
+    }
+    if (node.kind === 'decision') return prefer('memory:decision', 1.3)
+    if (task === 'api_change' && node.kind === 'route') return prefer('profile:api_target', 1.3)
+    if (task === 'database_change' && node.kind === 'datastore') return prefer('profile:db_target', 1.3)
+    if (task === 'ui_change' && node.kind === 'component') return prefer('profile:ui_target', 1.3)
+    if (task === 'test_work' && node.kind === 'test') return prefer('profile:test_target', 1.3)
+    return 1
   }
 
   private mapKindToDomain(kind: string): string {

@@ -5,6 +5,7 @@ export function authorizeRoute(
   role: KeyRole | undefined,
   pathname: string,
   method: string,
+  customer = false,
 ): boolean {
   if (
     pathname === '/api/health' ||
@@ -12,6 +13,10 @@ export function authorizeRoute(
     pathname === '/api/billing/webhook'
   )
     return true;
+  // A key may read its own plan and report its own usage
+  if (pathname.startsWith('/api/account/')) return role !== undefined;
+  // Anyone may be able to sign up, so an account's key never reaches the server's project
+  if (customer) return false;
   if (
     pathname === '/api/keys' ||
     pathname.startsWith('/api/keys/') ||

@@ -5,7 +5,14 @@
 import { c, banner, table, badge } from './terminal'
 import { findClosestCommand } from './fuzzy'
 import { consumeQuota } from '../billing/quota'
-import { evaluateCliGates, recordCliGateAudit } from './gates'
+import {
+  planFor,
+  planNeedsCheck,
+  recordUsage,
+  sendUsage,
+  syncAccount,
+} from '../account/client'
+import { accountKeyFor, evaluateCliGates, recordCliGateAudit, supportsDryRun, usageName } from './gates'
 
 export type CommandCategory = 'core' | 'realtime' | 'analysis' | 'agent' | 'system'
 
@@ -212,6 +219,11 @@ export class CliDispatcher {
       process.exit(1)
     }
 
+    if (parsed.command === 'help' && !this.getCommand('help')) {
+      parsed.command = parsed.args[0]
+      parsed.options.help = true
+    }
+
     if ((parsed.options.version || parsed.options.v) && !parsed.command) {
       console.log('Esc v1.3.0')
       return
@@ -250,15 +262,36 @@ export class CliDispatcher {
       return failExit(`Unknown command: ${parsed.command}`)
     }
 
+    // Never run a real operation for someone who asked for a preview
+    if (parsed.options['dry-run'] && !supportsDryRun(cmdDef.name)) {
+      const message = `'esc ${cmdDef.name}' does not support --dry-run. Nothing was run.`
+      console.error(`${badge('fail')} ${message}`)
+      return failExit(message)
+    }
+
     // 5-Layer Security, Role RBAC, Tier Entitlement & Weighted Quota Gatekeeper
     const projectRoot = dispatchOptions.projectRoot || process.cwd()
-    const decision = evaluateCliGates({
-      commandName: cmdDef.name,
-      args: parsed.args,
-      options: parsed.options,
-      projectRoot,
-      skipAuth: dispatchOptions.skipAuth,
-    })
+    const evaluate = () =>
+      evaluateCliGates({
+        commandName: cmdDef.name,
+        args: parsed.args,
+        options: parsed.options,
+        projectRoot,
+        skipAuth: dispatchOptions.skipAuth,
+      })
+    let decision = evaluate()
+    const accountKey = decision.planSource ? accountKeyFor(parsed.options, projectRoot) : null
+    if (accountKey) {
+      // Someone who has just paid should not have to wait for the daily check
+      const timeoutMs = !decision.allowed ? 10_000 : planNeedsCheck(accountKey) ? 5_000 : 0
+      if (timeoutMs) {
+        await syncAccount(accountKey, timeoutMs)
+        decision = evaluate()
+      }
+    }
+    if (decision.notice && decision.allowed && !parsed.options.json) {
+      console.error(`${badge('info')} ${decision.notice}`)
+    }
 
     if (decision.requireApiKey && !decision.policy.skipAuth) {
       recordCliGateAudit(projectRoot, {
@@ -327,7 +360,13 @@ export class CliDispatcher {
       return failExit(`${gateTitle}: ${decision.reason}`)
     }
 
-    if (decision.keyId && decision.creditsRequired > 0) {
+    const usesPlan = decision.planSource && decision.creditsRequired > 0
+    if (usesPlan) {
+      const name = usageName(cmdDef.name, parsed.options)
+      if (!recordUsage(accountKey, planFor(accountKey), name, decision.creditsRequired)) {
+        console.error(`${badge('info')} This command wasn't counted: the Esc settings folder can't be written.`)
+      }
+    } else if (decision.keyId && decision.creditsRequired > 0) {
       consumeQuota(decision.keyId, decision.creditsRequired, projectRoot, `cli:${cmdDef.name}`)
     }
 
@@ -337,6 +376,7 @@ export class CliDispatcher {
           ? { ...parsed.options, 'project-root': dispatchOptions.projectRoot }
           : parsed.options
       await cmdDef.handler(parsed.args, handlerOptions)
+      if (usesPlan && accountKey) await sendUsage(accountKey, 3_000)
     } catch (err) {
       if (err instanceof CliExitError) {
         if (dispatchOptions.throwOnExit) throw err

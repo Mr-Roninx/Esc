@@ -38,6 +38,18 @@ export interface FencingVerificationResult {
   activeAgentId?: string
 }
 
+function normalizeResourcePath(resourcePath: string): string {
+  return resourcePath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+}
+
+/** True when both paths are the same resource, or one is a folder containing the other. */
+export function resourcesOverlap(first: string, second: string): boolean {
+  const a = normalizeResourcePath(first)
+  const b = normalizeResourcePath(second)
+  const isRoot = (p: string) => p === '' || p === '.'
+  return isRoot(a) || isRoot(b) || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+}
+
 export class ConcurrencyManager {
   private readonly projectRoot: string
   private readonly sessionsDir: string
@@ -85,8 +97,12 @@ export class ConcurrencyManager {
     return sessions
   }
 
-  private normalizeResourcePath(resourcePath: string): string {
-    return resourcePath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  private findOverlappingLease(resource: string, agentId: string, sessionId: string): AdvisoryLease | undefined {
+    return this.listActiveLeases().find(
+      (l) =>
+        (l.agentId !== agentId || l.sessionId !== sessionId) &&
+        resourcesOverlap(resource, l.resourcePath)
+    )
   }
 
   private getLockId(normResource: string): string {
@@ -94,7 +110,7 @@ export class ConcurrencyManager {
   }
 
   private getLockFilePaths(resourcePath: string): { normResource: string; lockId: string; lockFile: string; mutexFile: string } {
-    const normResource = this.normalizeResourcePath(resourcePath)
+    const normResource = normalizeResourcePath(resourcePath)
     const lockId = this.getLockId(normResource)
     return {
       normResource,
@@ -164,26 +180,20 @@ export class ConcurrencyManager {
   }): LeaseResult {
     const ttlSeconds = params.ttlSeconds ?? 300
     const { normResource, lockId, lockFile, mutexFile } = this.getLockFilePaths(params.resourcePath)
+    // A folder and a file inside it have different lock files, so acquisitions are serialized
+    const acquireMutex = path.join(this.locksDir, 'acquire.lock')
 
-    return this.withFileMutex(mutexFile, () => {
+    return this.withFileMutex(acquireMutex, () => this.withFileMutex(mutexFile, () => {
       const now = Date.now()
       const expiresAtMs = now + ttlSeconds * 1000
 
-      if (fs.existsSync(lockFile)) {
-        try {
-          const existing: AdvisoryLease = JSON.parse(fs.readFileSync(lockFile, 'utf-8'))
-          const existingExpires = new Date(existing.expiresAt).getTime()
-          if (existingExpires > now) {
-            if (existing.agentId !== params.agentId || existing.sessionId !== params.sessionId) {
-              return {
-                success: false,
-                conflict: existing,
-                message: `Resource "${normResource}" is currently locked by agent "${existing.agentId}" until ${existing.expiresAt}`,
-              }
-            }
-          }
-        } catch {
-          // ignore corrupt lock
+      const existing = this.findOverlappingLease(normResource, params.agentId, params.sessionId)
+      if (existing) {
+        const via = existing.resourcePath === normResource ? '' : ` through "${existing.resourcePath}"`
+        return {
+          success: false,
+          conflict: existing,
+          message: `Resource "${normResource}" is currently locked by agent "${existing.agentId}"${via} until ${existing.expiresAt}`,
         }
       }
 
@@ -204,7 +214,7 @@ export class ConcurrencyManager {
         lease,
         message: `Successfully acquired advisory lease on "${normResource}" for ${ttlSeconds}s`,
       }
-    })
+    }))
   }
 
   public releaseLease(agentId: string, resourcePath: string, fencingToken?: number): boolean {
@@ -280,8 +290,9 @@ export class ConcurrencyManager {
     ttlSeconds?: number
   }): LeaseResult {
     const { normResource, lockFile, mutexFile } = this.getLockFilePaths(params.resourcePath)
+    const acquireMutex = path.join(this.locksDir, 'acquire.lock')
 
-    return this.withFileMutex(mutexFile, () => {
+    return this.withFileMutex(acquireMutex, () => this.withFileMutex(mutexFile, () => {
       if (!fs.existsSync(lockFile)) {
         return { success: false, message: `No active lease on "${normResource}" to renew` }
       }
@@ -293,6 +304,16 @@ export class ConcurrencyManager {
             success: false,
             conflict: existing,
             message: `Cannot renew lease: Fencing token ${params.fencingToken} is invalid or lease was usurped by newer holder`,
+          }
+        }
+
+        // An expired lease may have been overtaken by one on a parent folder or a file inside it
+        const overlapping = this.findOverlappingLease(normResource, existing.agentId, existing.sessionId)
+        if (overlapping) {
+          return {
+            success: false,
+            conflict: overlapping,
+            message: `Cannot renew lease: "${overlapping.resourcePath}" is now locked by agent "${overlapping.agentId}"`,
           }
         }
 
@@ -308,7 +329,7 @@ export class ConcurrencyManager {
       } catch (err) {
         return { success: false, message: `Failed to renew lease: ${String(err)}` }
       }
-    })
+    }))
   }
 
   private getNextFencingToken(): number {
@@ -361,13 +382,10 @@ export class ConcurrencyManager {
     const conflicts: AdvisoryLease[] = []
 
     for (const r of resourcePaths) {
-      const norm = this.normalizeResourcePath(r)
+      const norm = normalizeResourcePath(r)
       const match = active.find(
         (l) =>
-          l.agentId !== agentId &&
-          (l.resourcePath === norm ||
-            norm.startsWith(`${l.resourcePath}/`) ||
-            l.resourcePath.startsWith(`${norm}/`))
+          l.agentId !== agentId && resourcesOverlap(norm, l.resourcePath)
       )
       if (match) {
         conflicts.push(match)

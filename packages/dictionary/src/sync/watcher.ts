@@ -30,6 +30,11 @@ export const IGNORED_FILE_PATTERNS = [
   /.*\.swp$/,
 ]
 
+/** Node content for change detection; the time of the last scan is not a change. */
+function nodeContent(node: object): string {
+  return JSON.stringify({ ...node, lastAnalyzed: undefined })
+}
+
 export interface WatcherOptions {
   projectRoot: string
   scope?: string
@@ -330,8 +335,9 @@ export class RepositoryWatcher {
     records: ChangeJournalRecord[]
   ): Promise<number | undefined> {
     try {
+      await this.transactionService.recoverInterruptedCommit()
       const storeBefore = new JsonlStore(this.projectRoot)
-      const prevNodeMap = new Map(storeBefore.getNodes().map((n) => [n.id, JSON.stringify(n)]))
+      const prevNodeMap = new Map(storeBefore.getNodes().map((n) => [n.id, nodeContent(n)]))
       const prevEdgeMap = new Map(storeBefore.getEdges().map((e) => [`${e.from}->${e.to}->${e.kind}`, JSON.stringify(e)]))
 
       // Run deterministic model-free structural pipeline and always close its DB handle
@@ -350,7 +356,8 @@ export class RepositoryWatcher {
       }
 
       const currentRev = this.transactionService.getCurrentRevision()
-      const opId = `sync:${newFingerprint.slice(0, 16)}`
+      // The same source can legitimately be committed again (a revert), so the parent is part of the id
+      const opId = `sync:${newFingerprint.slice(0, 16)}:r${currentRev}`
 
       // Compute true incremental delta rather than re-committing the entire repository
       const storeAfter = new JsonlStore(this.projectRoot)
@@ -359,10 +366,21 @@ export class RepositoryWatcher {
       const afterNodeIds = new Set(afterNodes.map((n) => n.id))
       const afterEdgeKeys = new Set(afterEdges.map((e) => `${e.from}->${e.to}->${e.kind}`))
 
-      const upsertNodes = afterNodes.filter((n) => prevNodeMap.get(n.id) !== JSON.stringify(n))
+      const upsertNodes = afterNodes.filter((n) => prevNodeMap.get(n.id) !== nodeContent(n))
       const deleteNodeIds = Array.from(prevNodeMap.keys()).filter((id) => !afterNodeIds.has(id))
       const upsertEdges = afterEdges.filter((e) => prevEdgeMap.get(`${e.from}->${e.to}->${e.kind}`) !== JSON.stringify(e))
       const deleteEdgeIds = Array.from(prevEdgeMap.keys()).filter((k) => !afterEdgeKeys.has(k))
+
+      // Restarting on an unchanged tree: HEAD already describes this source
+      const head = this.transactionService.getHeadManifest()
+      const hasChanges =
+        upsertNodes.length + deleteNodeIds.length + upsertEdges.length + deleteEdgeIds.length > 0
+      if (!hasChanges && head?.source_commit === newFingerprint && head.scope === this.scope) {
+        this.lastCommittedRevision = currentRev
+        this.lastCommittedFingerprint = newFingerprint
+        this.journal.markIgnored(records.map((r) => r.eventId))
+        return currentRev
+      }
 
       const commitResult = await this.transactionService.commit({
         expectedRevision: currentRev,

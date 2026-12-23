@@ -2,7 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
 import { GraphTransactionService, JsonlStore } from '@esc/dictionary'
-import { findOpenTask } from './task-utils'
+import { listOpenTasks, pickOpenTask, resolveAgentId, updateTaskFile } from '../memory'
 
 export interface PublishRevisionResult {
   revision: number
@@ -21,7 +21,7 @@ export async function commitProjectRevision(
 ): Promise<PublishRevisionResult> {
   const store = new JsonlStore(projectRoot)
   const tx = new GraphTransactionService(projectRoot, store)
-  const currentRev = tx.getCurrentRevision()
+  const currentRev = await tx.recoverInterruptedCommit()
   const opId = `${actorId.replace(/[^a-zA-Z0-9_-]/g, '_')}:${Date.now()}:${crypto.randomBytes(2).toString('hex')}`
   const commit = await tx.commit({
     expectedRevision: currentRev,
@@ -31,6 +31,7 @@ export async function commitProjectRevision(
       upsertNodes: store.getNodes(),
       upsertEdges: store.getEdges(),
     },
+    alreadyStored: true,
     sourceCommit,
     scope,
   })
@@ -73,31 +74,23 @@ export function resolveUpdateTargets(
 }
 
 /**
- * Records touched relative paths onto the currently open task in .esc/tasks, if any.
+ * Records touched relative paths on the agent's open task. Returns false when several agents have
+ * tasks open and the caller didn't say which one this is.
  */
-export function recordOpenTaskTouchedFiles(projectRoot: string, validatedPaths: string[], agentId?: string): void {
-  if (validatedPaths.length === 0) return
-  const tasksDir = path.join(projectRoot, '.esc', 'tasks')
-  const explicitAgent = agentId?.trim() || process.env.ESC_AGENT_ID?.trim() || process.env.ESC_AGENT_MODEL?.trim()
-  const taskFile = findOpenTask(tasksDir, explicitAgent) ?? findOpenTask(tasksDir)
-  if (!taskFile) return
-  try {
-    const task = JSON.parse(fs.readFileSync(taskFile, 'utf-8'))
-    const touchedFiles: string[] = Array.isArray(task.touchedFiles)
-      ? task.touchedFiles
-      : Array.isArray(task.touched)
-        ? [...task.touched]
-        : []
+export function recordOpenTaskTouchedFiles(projectRoot: string, validatedPaths: string[], agentId?: string): boolean {
+  if (validatedPaths.length === 0) return true
+  const agent = resolveAgentId(agentId)
+  const target = pickOpenTask(projectRoot, agent)
+  if (!target) return Boolean(agent) || listOpenTasks(projectRoot).length === 0
+
+  updateTaskFile(target.file, (task) => {
+    const touchedFiles = [...(task.touchedFiles ?? task.touched ?? [])]
     for (const vp of validatedPaths) {
       const rel = path.relative(projectRoot, vp).replace(/\\/g, '/')
-      if (rel && !rel.startsWith('..') && !touchedFiles.includes(rel)) {
-        touchedFiles.push(rel)
-      }
+      if (rel && !rel.startsWith('..') && !touchedFiles.includes(rel)) touchedFiles.push(rel)
     }
     task.touchedFiles = touchedFiles
     task.touched = touchedFiles
-    fs.writeFileSync(taskFile, JSON.stringify(task, null, 2), 'utf-8')
-  } catch {
-    // ignore malformed task state
-  }
+  })
+  return true
 }

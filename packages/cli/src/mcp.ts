@@ -6,12 +6,26 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { Agent, DB, Graph, JobManager, Ledger, Packer, Preflight, Source, Confidence, JsonlStore, ViewRenderer, Pipeline, ArchitectureRuleEngine, TestIntelligenceEngine, TaskAwareRetriever, ConcurrencyManager, GraphRepairService, GraphDiffEngine, ArchitectureCorrelationService, SyncOrchestrator, AgentBridge, TaskCoordinator, GraphTransactionService, AgentProtocol, WorkHistoryService } from '@esc/dictionary'
+import { Agent, currentBranch, WORK_HISTORY_KINDS, resourcesOverlap, DB, Graph, GraphSearch, JobManager, Ledger, Packer, Preflight, Source, Confidence, JsonlStore, ViewRenderer, Pipeline, ArchitectureRuleEngine, TestIntelligenceEngine, TaskAwareRetriever, ConcurrencyManager, GraphRepairService, GraphDiffEngine, ArchitectureCorrelationService, SyncOrchestrator, AgentBridge, TaskCoordinator, GraphTransactionService, WorkHistoryService } from '@esc/dictionary'
 import { computeBlastRadius } from './commands/blast'
 import { loadConfig } from './config'
 import type { KeyRole } from './commands/key'
 import { workspacePath } from './workspace-boundary'
-import { findOpenTask } from './commands/task-utils'
+import {
+  NOTE_KINDS,
+  NO_OPEN_TASK,
+  addTaskNote,
+  closeTask,
+  findTaskFile,
+  getTaskAgentId,
+  listOpenTasks,
+  noTaskReason,
+  pickOpenTask,
+  recordDecision,
+  renderHandoff,
+  resolveAgentId,
+  startTask,
+} from './memory'
 import {
   commitProjectRevision,
   recordOpenTaskTouchedFiles,
@@ -151,6 +165,16 @@ function textResult(data: unknown): CallToolResult {
   return { content: [{ type: 'text', text }] }
 }
 
+const titleOf = (item: any): string =>
+  item.kind === 'file'
+    ? path.basename(item.path)
+    : item.kind === 'route'
+      ? `${item.method} ${item.path}`
+      : (item.name ?? item.title ?? item.text ?? item.id)
+
+const summaryOf = (item: any): string =>
+  [item.path ?? item.file, item.signature, item.purpose?.text, item.text, item.rationale, item.description].filter(Boolean).join(' ')
+
 function errorResult(message: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: message }] }
 }
@@ -251,10 +275,6 @@ function lookupEntry(services: Services, name: string): string {
   return lines.join('\n')
 }
 
-function safeEscFileName(id: string, ext: string): string {
-  return `${id.replace(/[^a-zA-Z0-9_-]/g, '_')}${ext}`
-}
-
 function resolveContainedRoot(options: McpServerOptions): string {
   const root = path.resolve(options.projectRoot ?? process.cwd())
   workspacePath(root, '.esc')
@@ -268,9 +288,19 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     { name: 'esc', version },
     {
       instructions:
-        'Esc is a local project-memory server. Call esc_context before coding, esc_preflight before editing files, and esc_record after meaningful changes. Use esc_trace or esc_impact to understand cross-layer effects.',
+        'Esc is a local project-memory server. Call esc_context before coding, esc_preflight before editing files, and esc_record after meaningful changes. Use esc_trace or esc_impact to understand cross-layer effects. When searching, send related words the code may use.',
     }
   )
+
+  /** Who is working: the name given, the environment, or the connected app's own name. */
+  const agentFor = (given?: string) => resolveAgentId(given) ?? server.server.getClientVersion()?.name
+  const agentIdInput = z.string().min(1).max(128).optional().describe('Your agent name, so work is credited to you')
+
+  const relatedInput = z
+    .array(z.string().min(1).max(60))
+    .max(20)
+    .optional()
+    .describe('3 to 6 other words the code may use for this, such as ["mutex", "lock"] for "only one at a time"')
 
   // Explicitly reviewed read-only tools. Unclassified/mutating tools fail closed in reader or read-only mode.
   const readerTools = new Set([
@@ -317,16 +347,17 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         'Get a compact context card for a coding task, or the project digest when no task is provided.',
       inputSchema: {
         task: z.string().optional().describe('Task or feature to build context for'),
+        related: relatedInput,
         budget: z.number().int().positive().max(8000).optional().describe('Token budget'),
       },
       annotations: readOnlyAnnotations,
     },
-    async ({ task, budget }) =>
+    async ({ task, budget, related }) =>
       withServices(options, (services) => {
         if (task) {
-          const card = services.packer.packTaskContext(task, budget ?? 500)
+          const card = services.packer.packTaskContext(task, budget ?? 500, related)
           const retriever = new TaskAwareRetriever(services.projectRoot, undefined, services.db)
-          const envelope = retriever.retrieve(task, { budget: budget ?? 2000 })
+          const envelope = retriever.retrieve(task, { budget: budget ?? 2000, related })
           return textResult({
             success: true,
             title: card.title,
@@ -583,7 +614,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         target: z.string().optional().describe('Filter events by this keyword'),
         agentId: z.string().optional().describe('Filter by agent identifier'),
         taskId: z.string().optional().describe('Filter by task identifier'),
-        kind: z.enum(['ledger', 'revision', 'task', 'decision', 'handoff']).optional().describe('Optional history kind filter'),
+        kind: z.enum(WORK_HISTORY_KINDS).optional().describe('Optional history kind filter'),
         limit: z.number().int().positive().max(200).optional().describe('Max events'),
       },
       annotations: readOnlyAnnotations,
@@ -626,24 +657,27 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       inputSchema: {
         task: z.string().min(1).describe('Task description'),
         files: z.array(z.string()).optional().describe('Files you intend to edit'),
+        agentId: z.string().min(1).max(128).optional().describe('Your agent name. Files you locked yourself are allowed'),
       },
       annotations: readOnlyAnnotations,
     },
-    async ({ task, files }) =>
+    async ({ task, files, agentId }) =>
       withServices(options, (services) => {
-        const analysis = services.preflight.analyze(files)
-        const activeClaims = services.db.getActiveClaims()
+        const root = services.projectRoot
+        const targets = files?.map((file) =>
+          path.isAbsolute(file) ? path.relative(root, file).replace(/\\/g, '/') : file
+        )
+        const agent = agentFor(agentId)
+        const analysis = services.preflight.analyze(targets, { projectRoot: root, agentId: agent })
         const conflicts: string[] = []
-
-        if (files) {
-          for (const claim of activeClaims) {
-            const locked = JSON.parse(claim.locked_files || '[]') as string[]
-            for (const file of files) {
-              if (locked.includes(file)) {
-                conflicts.push(
-                  `File ${file} is currently locked by active lease ${claim.id} (Agent: ${claim.agent_id})`
-                )
-              }
+        for (const claim of services.db.getActiveClaims()) {
+          if (claim.agent_id === agent) continue
+          const locked = JSON.parse(claim.locked_files || '[]') as string[]
+          for (const file of targets ?? []) {
+            if (locked.some((other) => resourcesOverlap(file, other))) {
+              conflicts.push(
+                `File ${file} is currently locked by active lease ${claim.id} (Agent: ${claim.agent_id})`
+              )
             }
           }
         }
@@ -666,13 +700,14 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         'Generate a task brief with L0-L3 classification, likely files, routes, tables, and actions.',
       inputSchema: {
         goal: z.string().min(1).describe('Goal to plan for'),
+        related: relatedInput,
         budget: z.number().int().positive().max(32000).optional().describe('Token budget'),
       },
       annotations: readOnlyAnnotations,
     },
-    async ({ goal, budget }) =>
+    async ({ goal, budget, related }) =>
       withServices(options, (services) => {
-        const card = services.packer.packTaskContext(goal, budget ?? 800)
+        const card = services.packer.packTaskContext(goal, budget ?? 800, related)
         return textResult({
           success: true,
           goal,
@@ -692,17 +727,19 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       inputSchema: {
         summary: z.string().min(1).describe('What changed'),
         why: z.string().min(1).describe('Why it changed'),
-        branch: z.string().optional().describe('Git branch (default: main)'),
+        branch: z.string().optional().describe('Git branch (default: the current one)'),
+        agentId: agentIdInput,
         commit: z.string().optional().describe('Git commit (default: agent-session)'),
       },
       annotations: writeAnnotations,
     },
-    async ({ summary, why, branch, commit }) => {
+    async ({ summary, why, branch, commit, agentId }) => {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
       return withServices(options, (services) => {
         const id = services.ledger.append({
-          branch: branch ?? 'main',
+          branch: branch ?? currentBranch(services.projectRoot) ?? 'unknown',
+          agentId: agentFor(agentId),
           commit: commit ?? 'agent-session',
           source: Source.Agent,
           confidence: Confidence.High,
@@ -723,83 +760,23 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         rationale: z.string().min(1).describe('Why this decision was made'),
         on: z.string().optional().describe('Linked node id'),
         reviewIf: z.string().optional().describe('Conditions that should trigger review'),
-        branch: z.string().optional().describe('Git branch (default: main)'),
+        branch: z.string().optional().describe('Git branch (default: the current one)'),
+        agentId: agentIdInput,
       },
       annotations: writeAnnotations,
     },
-    async ({ decision, rationale, on, reviewIf, branch }) => {
+    async ({ decision, rationale, on, reviewIf, branch, agentId }) => {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
-      return withServices(options, (services) => {
-        const projectRoot = services.projectRoot
-        const decisionsDir = path.join(projectRoot, '.esc', 'decisions')
-        fs.mkdirSync(decisionsDir, { recursive: true })
-
-        const decisionId = `decision:${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`
-        const dateIso = new Date().toISOString()
-        const content = `# Decision: ${decisionId}\n\n${decision}\n\n**Rationale:** ${rationale}\n**Linked node:** ${
-          on ?? '(none)'
-        }\n**Date:** ${dateIso}\n**Status:** proposed\n${
-          reviewIf ? `**Review if:** ${reviewIf}\n` : ''
-        }`
-        const decisionPath = workspacePath(decisionsDir, safeEscFileName(decisionId, '.md'))
-        fs.writeFileSync(decisionPath, content)
-
-        const store = new JsonlStore(projectRoot)
-        store.upsertNode({
-          id: decisionId,
-          kind: 'decision',
-          text: `${decision} (${rationale})`,
-          date: dateIso,
-          status: 'proposed',
-          linkedNodes: on ? [on] : [],
-          source: 'declared',
-        })
-        if (on && store.getNode(on)) {
-          store.upsertEdge({
-            from: decisionId,
-            to: on,
-            kind: 'explains',
-            source: 'declared',
-            resolved: true,
-          })
-        }
-        services.db.insertCard(
-          decisionId,
-          'decision',
-          decisionId,
-          content,
-          path.relative(projectRoot, decisionPath).replace(/\\/g, '/'),
-          1.0
-        )
-
-        const openTaskFile = findOpenTask(path.join(projectRoot, '.esc', 'tasks'))
-        let linkedTaskId: string | undefined
-        if (openTaskFile) {
-          try {
-            const task = JSON.parse(fs.readFileSync(openTaskFile, 'utf-8'))
-            linkedTaskId = task.id
-            task.decisions = Array.isArray(task.decisions) ? task.decisions : []
-            if (!task.decisions.includes(decisionId)) task.decisions.push(decisionId)
-            fs.writeFileSync(openTaskFile, JSON.stringify(task, null, 2))
-          } catch {
-            // ignore task link failure
-          }
-        }
-
-        const id = services.ledger.append({
-          branch: branch ?? 'main',
-          commit: 'decision',
-          source: Source.Agent,
-          confidence: Confidence.High,
-          evidence: `DECISION: ${decision} | RATIONALE: ${rationale}${
-            on ? ` | ON: ${on}` : ''
-          }${reviewIf ? ` | REVIEW IF: ${reviewIf}` : ''}`,
-          taskId: linkedTaskId,
-          eventType: 'decision',
-        })
-        return textResult({ success: true, decisionId, eventId: id })
+      const { decisionId, eventId, taskId } = recordDecision(resolveContainedRoot(options), {
+        text: decision,
+        rationale,
+        on,
+        reviewIf,
+        branch,
+        agentId: agentFor(agentId),
       })
+      return textResult({ success: true, decisionId, eventId, taskId })
     }
   )
 
@@ -913,12 +890,17 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       description: 'ChatGPT-style connector alias for full-text search over indexed Esc content.',
       inputSchema: {
         query: z.string().min(1).describe('Search query'),
+        related: relatedInput,
       },
       annotations: readOnlyAnnotations,
     },
-    async ({ query }) =>
+    async ({ query, related }) =>
       withServices(options, (services) => {
-        const results = services.db.searchFts(query)
+        const hits = new GraphSearch(services.projectRoot).search(query, 10, related)
+        const results =
+          hits.length > 0
+            ? hits.map(({ item }) => ({ title: titleOf(item), content: summaryOf(item), file: item.id, type: item.kind }))
+            : services.db.searchFts(query)
         return textResult({ success: true, query, results })
       })
   )
@@ -1227,54 +1209,20 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       description: 'Return the relevant slice of the graph within a token budget.',
       inputSchema: {
         text: z.string().min(1).describe('Search query'),
+        related: relatedInput,
         budget: z.number().int().positive().max(8000).optional().describe('Token budget'),
         depth: z.number().int().positive().max(5).optional().describe('Graph expansion depth'),
       },
       annotations: readOnlyAnnotations,
     },
-    async ({ text, budget, depth }) =>
+    async ({ text, budget, depth, related }) =>
       withServices(options, (services) => {
         const store = new JsonlStore(services.projectRoot)
-        const nodes: any[] = [
-          ...store.getNodes(),
-          ...store.getClaims().map((c) => ({
-            ...c,
-            kind: 'claim',
-            text: `${c.predicate}: ${typeof c.value === 'string' ? c.value : JSON.stringify(c.value ?? '')}`,
-          })),
-        ]
-        const queryTerms = text.toLowerCase().split(/\s+/).filter(Boolean)
-        const scored = nodes.map((node) => {
-          let score = 0
-          const searchable = [
-            node.id,
-            node.kind,
-            (node as any).name || '',
-            (node as any).path || '',
-            (node as any).purpose?.text || (node as any).purpose?.value || '',
-            (node as any).actor || '',
-            (node as any).text || '',
-            (node as any).rationale || '',
-            (node as any).description || '',
-            (node as any).predicate || '',
-            (node as any).subject_id || '',
-            Array.isArray((node as any).linkedNodes) ? (node as any).linkedNodes.join(' ') : '',
-          ].join(' ').toLowerCase()
-          for (const term of queryTerms) {
-            if (searchable.includes(term)) score += 1
-            if (searchable.startsWith(term)) score += 2
-          }
-          return { node, score }
-        })
-        scored.sort((a, b) => b.score - a.score)
         const maxResults = Math.max(1, Math.floor((budget ?? 2000) / 50))
         const expansionDepth = depth ?? 1
         const seedLimit = Math.max(1, Math.ceil(maxResults / (expansionDepth + 1)))
         const selected = new Map<string, any>()
-        let frontier = scored
-          .filter((item) => item.score > 0)
-          .slice(0, seedLimit)
-          .map((item) => item.node)
+        let frontier: any[] = new GraphSearch(services.projectRoot, store).search(text, seedLimit, related).map((hit) => hit.item)
 
         for (const node of frontier) selected.set(node.id, node)
 
@@ -1285,7 +1233,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         }
 
         for (let level = 0; level < expansionDepth && selected.size < maxResults; level++) {
-          const nextFrontier: (typeof nodes)[number][] = []
+          const nextFrontier: any[] = []
           for (const node of frontier) {
             for (const neighborId of adjacency.get(node.id) ?? []) {
               if (selected.size >= maxResults) break
@@ -1365,58 +1313,27 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   server.registerTool(
     'esc_task_start',
     {
-      description: 'Open a task and record the request with the current graph revision.',
+      description:
+        'Open a task and record the request with the current graph revision. Returns your unfinished task if you have one.',
       inputSchema: {
         request: z.string().min(1).describe('User request'),
+        agentId: agentIdInput,
       },
       annotations: writeAnnotations,
     },
-    async ({ request }) => {
+    async ({ request, agentId }) => {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
-      return withServices(options, (services) => {
-        const projectRoot = services.projectRoot
-        const tasksDir = workspacePath(projectRoot, '.esc/tasks')
-        fs.mkdirSync(tasksDir, { recursive: true })
-
-        const taskId = `task:${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`
-        const taskRecord = {
-          id: taskId,
-          request,
-          status: 'in_progress',
-          plan: [],
-          done: [],
-          next: [],
-          touched: [],
-          touchedFiles: [],
-          decisions: [],
-          openQuestions: [],
-          agent: { model: process.env.ESC_AGENT_MODEL || 'unknown', started: new Date().toISOString() },
-        }
-        const taskFile = workspacePath(tasksDir, safeEscFileName(taskId, '.json'))
-        fs.writeFileSync(taskFile, JSON.stringify(taskRecord, null, 2))
-
-        const store = new JsonlStore(projectRoot)
-        const revision = store.getRevisions().at(-1)?.id ?? 'rev-0'
-        services.ledger.append({
-          branch: 'main',
-          commit: 'task-start',
-          source: Source.Agent,
-          confidence: Confidence.High,
-          evidence: `TASK START ${taskId}: ${request}`,
-          agentId: taskRecord.agent.model,
-          taskId,
-          revision,
-          eventType: 'task_start',
-        })
-
-        return textResult({
-          success: true,
-          taskId,
-          request,
-          revision,
-          message: `Task ${taskId} opened`,
-        })
+      const { task, revision, existing } = startTask(resolveContainedRoot(options), request, agentFor(agentId))
+      return textResult({
+        success: true,
+        taskId: task.id,
+        request: task.request,
+        revision,
+        existing,
+        message: existing
+          ? `You already have an unfinished task: ${task.id}. Close it with esc_task_done before starting another.`
+          : `Task ${task.id} opened`,
       })
     }
   )
@@ -1424,42 +1341,27 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
   server.registerTool(
     'esc_task_note',
     {
-      description: 'Write a checkpoint to the open task.',
+      description:
+        'Write a checkpoint to your open task. Use kind to fill the done, next and open question parts of the handoff.',
       inputSchema: {
         text: z.string().min(1).describe('Checkpoint text'),
+        kind: z
+          .enum(NOTE_KINDS)
+          .optional()
+          .describe('note (default), done, next, question, or answered (repeat the words of the question)'),
+        agentId: agentIdInput,
       },
       annotations: writeAnnotations,
     },
-    async ({ text }) => {
+    async ({ text, kind, agentId }) => {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
-      return withServices(options, (services) => {
-        const projectRoot = services.projectRoot
-        const tasksDir = workspacePath(projectRoot, '.esc/tasks')
-        const taskFile = findOpenTask(tasksDir)
-        if (!taskFile) return errorResult('No open task found')
-        let task: any
-        try {
-          task = JSON.parse(fs.readFileSync(taskFile, 'utf-8'))
-        } catch {
-          return errorResult('Open task file is corrupted JSON')
-        }
-        task.notes = task.notes || []
-        task.notes.push({ text, timestamp: new Date().toISOString() })
-        fs.writeFileSync(taskFile, JSON.stringify(task, null, 2))
-        services.ledger.append({
-          branch: 'main',
-          commit: 'task-note',
-          source: Source.Agent,
-          confidence: Confidence.High,
-          evidence: `TASK NOTE ${task.id}: ${text}`,
-          agentId: task.agent?.model,
-          taskId: task.id,
-          eventType: 'task_note',
-        })
-        invalidateMcpGraphCache(projectRoot)
-        return textResult({ success: true, taskId: task.id })
-      })
+      const projectRoot = resolveContainedRoot(options)
+      const agent = agentFor(agentId)
+      const target = pickOpenTask(projectRoot, agent)
+      if (!target) return errorResult(noTaskReason(projectRoot, agent))
+      const task = addTaskNote(projectRoot, target, text, kind ?? 'note', agent)
+      return textResult({ success: true, taskId: task.id })
     }
   )
 
@@ -1469,10 +1371,11 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       description: 'Incremental refresh after code changes.',
       inputSchema: {
         paths: z.array(z.string()).optional().describe('File paths to update'),
+        agentId: agentIdInput,
       },
       annotations: writeAnnotations,
     },
-    async ({ paths }) => {
+    async ({ paths, agentId }) => {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
       return withServices(options, async (services) => {
@@ -1501,7 +1404,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           result.revisionId,
           scope ?? 'main'
         )
-        recordOpenTaskTouchedFiles(projectRoot, validatedPaths)
+        const recorded = recordOpenTaskTouchedFiles(projectRoot, validatedPaths, agentFor(agentId))
         invalidateMcpGraphCache(projectRoot)
         return textResult({
           success: true,
@@ -1510,6 +1413,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           symbolsExtracted: result.stats.symbolsExtracted,
           edgesCreated: result.stats.edgesCreated,
           paths: paths ?? [],
+          ...(recorded ? {} : { warning: 'Several tasks are open. Pass agentId to record these files on yours.' }),
         })
       })
     }
@@ -1522,53 +1426,21 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       inputSchema: {
         id: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_:-]+$/, 'Invalid task id').describe('Task id'),
         summary: z.string().min(1).describe('One-line summary'),
+        agentId: agentIdInput,
       },
       annotations: writeAnnotations,
     },
-    async ({ id, summary }) => {
+    async ({ id, summary, agentId }) => {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
-      return withServices(options, (services) => {
-        const projectRoot = services.projectRoot
-        const tasksDir = workspacePath(projectRoot, '.esc/tasks')
-        const sanitizedFile = workspacePath(tasksDir, safeEscFileName(id, '.json'))
-        const legacyFile = workspacePath(tasksDir, `${path.basename(id)}.json`)
-        const taskFile = fs.existsSync(sanitizedFile)
-          ? sanitizedFile
-          : fs.existsSync(legacyFile)
-            ? legacyFile
-            : null
-        if (!taskFile) return errorResult(`Task not found: ${id}`)
-        let task: any
-        try {
-          task = JSON.parse(fs.readFileSync(taskFile, 'utf-8'))
-        } catch {
-          return errorResult(`Task file is corrupted JSON: ${id}`)
-        }
-        const protocol = new AgentProtocol(projectRoot)
-        const gate = protocol.completionGate()
-        if (!gate.ok) {
-          return errorResult(`Task completion gate failed at step ${gate.failingStep}: ${gate.reason}`)
-        }
-        task.status = 'done'
-        task.summary = summary
-        task.completedAt = new Date().toISOString()
-        task.lastVerifiedRevision = gate.revisionId
-        fs.writeFileSync(taskFile, JSON.stringify(task, null, 2))
-        services.ledger.append({
-          branch: 'main',
-          commit: 'task-done',
-          source: Source.Agent,
-          confidence: Confidence.High,
-          evidence: `TASK DONE ${id}: ${summary}`,
-          agentId: task.agent?.model,
-          taskId: id,
-          revision: gate.revisionId,
-          eventType: 'task_done',
-        })
-        invalidateMcpGraphCache(projectRoot)
-        return textResult({ success: true, taskId: id, summary, revisionId: gate.revisionId, checks: gate.checks })
-      })
+      const projectRoot = resolveContainedRoot(options)
+      const taskFile = findTaskFile(projectRoot, id)
+      if (!taskFile) return errorResult(`Task not found: ${id}`)
+      const { gate, task } = closeTask(projectRoot, taskFile, summary, agentId)
+      if (!gate.ok) {
+        return errorResult(`Task completion gate failed at step ${gate.failingStep}: ${gate.reason}`)
+      }
+      return textResult({ success: true, taskId: task?.id, summary, revisionId: gate.revisionId, checks: gate.checks })
     }
   )
 
@@ -1576,46 +1448,23 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     'esc_handoff',
     {
       description: 'Render the open task as a short brief for the next model.',
-      inputSchema: {},
+      inputSchema: {
+        agentId: z.string().min(1).max(128).optional().describe('Show only the task of this agent'),
+      },
       annotations: readOnlyAnnotations,
     },
-    async () =>
-      withServices(options, (services) => {
-        const projectRoot = services.projectRoot
-        const tasksDir = workspacePath(projectRoot, '.esc/tasks')
-        const taskFile = findOpenTask(tasksDir)
-        if (!taskFile) return errorResult('No open task found')
-        let task: any
-        try {
-          task = JSON.parse(fs.readFileSync(taskFile, 'utf-8'))
-        } catch {
-          return errorResult('Open task file is corrupted JSON')
-        }
-        const lines = [
-          '# Task Handoff',
-          '',
-          `**Task:** ${task.id}`,
-          `**Request:** ${task.request}`,
-          `**Status:** ${task.status}`,
-          '',
-          '## Done',
-          ...(task.done ?? []).map((d: string) => `- ${d}`),
-          '',
-          '## Next',
-          ...(task.next ?? []).map((n: string) => `- ${n}`),
-          '',
-          '## Touched Files',
-          ...(task.touchedFiles ?? task.touched ?? []).map((f: string) => `- ${f}`),
-          '',
-          '## Decisions',
-          ...(task.decisions ?? []).map((d: string) => `- ${d}`),
-          '',
-          '## Open Questions',
-          ...(task.openQuestions ?? []).map((q: string) => `- ${q}`),
-          '',
-        ]
-        return textResult({ success: true, brief: lines.join('\n') })
+    async ({ agentId }) => {
+      const projectRoot = resolveContainedRoot(options)
+      // The reader is often a new agent, so without a name every open task is shown
+      const tasks = listOpenTasks(projectRoot).filter(
+        ({ task }) => !agentId || getTaskAgentId(task) === agentId
+      )
+      if (tasks.length === 0) return errorResult(NO_OPEN_TASK)
+      return textResult({
+        success: true,
+        brief: tasks.map(({ task }) => renderHandoff(projectRoot, task)).join('\n'),
       })
+    }
   )
 
   server.registerTool(
@@ -1953,7 +1802,9 @@ export async function handleHttpRequest(
   try {
     await server.connect(transport)
     await transport.handleRequest(req, res)
-  } catch (_error) {
+  } catch (error) {
+    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    console.error(`[esc mcp] ${new Date().toISOString()} request ${String(res.getHeader('X-Request-ID') ?? 'unknown')} failed: ${detail}`)
     if (!res.headersSent) {
       res.writeHead(500, { 'Content-Type': 'application/json' })
       res.end(

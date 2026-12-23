@@ -10,6 +10,7 @@ export default [
       'fixtures/**',
       'esc-audit-20261123/**',
       'shots/**',
+      '.agents/skills/**',
       '**/prettier.config.*',
       '**/vitest.config.*',
       '**/tsup.config.*',

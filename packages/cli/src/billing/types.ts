@@ -55,7 +55,7 @@ export const BILLING_PLANS: Record<SubscriptionTier, BillingPlan> = {
     interval: 'month',
     monthlyQuota: 1000,
     features: [
-      'Unmetered local CLI scans & stdio MCP',
+      'Local CLI scans & stdio MCP',
       'Single-repository local 3D spatial graph',
       'Deterministic AST symbols & trace',
       '1,000 API / daemon ops per month',

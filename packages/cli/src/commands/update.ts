@@ -58,7 +58,9 @@ export async function cmdUpdate(options: UpdateOptions = {}): Promise<void> {
     result.revisionId,
     scope ?? 'main',
   )
-  recordOpenTaskTouchedFiles(projectRoot, validatedPaths, agentId)
+  if (!recordOpenTaskTouchedFiles(projectRoot, validatedPaths, agentId)) {
+    console.error('[esc update] Several tasks are open. Add --agent <id> to record these files on yours.')
+  }
 
   console.log(`[esc update] Revision: rev-${commit.revision}`)
   console.log(

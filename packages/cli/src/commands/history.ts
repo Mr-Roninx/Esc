@@ -1,5 +1,5 @@
 import * as path from 'path'
-import { Confidence, Ledger, Source, WorkHistoryKind, WorkHistoryService } from '@esc/dictionary'
+import { Confidence, currentBranch, Ledger, readHistoryFilter, Source, WorkHistoryService } from '@esc/dictionary'
 
 export interface HistoryOptions {
   target?: string
@@ -13,17 +13,20 @@ export interface HistoryOptions {
 export function cmdHistory(options: HistoryOptions = {}): void {
   const root = process.cwd()
   const svc = new WorkHistoryService(root)
-  const validKinds: WorkHistoryKind[] = ['ledger', 'revision', 'task', 'decision', 'handoff']
-  const kind = options.kind && validKinds.includes(options.kind as WorkHistoryKind)
-    ? (options.kind as WorkHistoryKind)
-    : undefined
+  let filter: ReturnType<typeof readHistoryFilter>
+  try {
+    filter = readHistoryFilter(options.kind, options.limit)
+  } catch (err) {
+    console.error((err as Error).message)
+    process.exit(1)
+  }
 
   const report = svc.query({
     target: options.target,
     agentId: options.agent,
     taskId: options.task,
-    kind,
-    limit: options.limit ?? 30,
+    kind: filter.kind,
+    limit: filter.limit ?? 30,
   })
 
   if (options.json) {
@@ -59,7 +62,7 @@ export function cmdRecord(summary: string, options: RecordOptions = {}): void {
   }
   const ledger = new Ledger(path.join(root, '.esc', 'ledger'))
   const id = ledger.append({
-    branch: options.branch ?? 'main',
+    branch: options.branch ?? currentBranch(root) ?? 'unknown',
     commit: options.commit ?? 'agent-session',
     source: Source.Agent,
     confidence: Confidence.High,
