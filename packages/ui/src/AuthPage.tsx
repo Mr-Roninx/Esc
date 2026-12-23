@@ -7,6 +7,9 @@ import {
   type AccountUser,
 } from './api'
 import type { AppRoute } from './LandingPage'
+import { Tiles } from './account/Tiles'
+import './landing/landing.css'
+import './account/account.css'
 
 export type AuthMode = 'signin' | 'signup' | 'forgot' | 'reset'
 
@@ -26,6 +29,20 @@ interface FieldErrors {
   email?: string
   password?: string
   token?: string
+}
+
+const TITLES: Record<AuthMode, string> = {
+  signin: 'Welcome back.',
+  signup: 'Create your account.',
+  forgot: 'Reset your password.',
+  reset: 'Set a new password.',
+}
+
+const SUBMIT: Record<AuthMode, { idle: string; busy: string }> = {
+  signin: { idle: 'Sign in', busy: 'Signing in' },
+  signup: { idle: 'Create account', busy: 'Creating account' },
+  forgot: { idle: 'Send reset link', busy: 'Sending' },
+  reset: { idle: 'Update password', busy: 'Updating' },
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({
@@ -73,8 +90,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
     if (field === 'token' && mode === 'reset') {
       const trimmed = value.trim()
-      if (!trimmed) return 'Enter your reset token.'
-      if (!trimmed.startsWith('esc_rst_')) return 'Reset token must start with esc_rst_.'
+      if (!trimmed) return 'Enter your reset code.'
+      if (!trimmed.startsWith('esc_rst_')) return 'A reset code starts with esc_rst_.'
     }
     if (field === 'password' && mode !== 'forgot') {
       if (!value) return mode === 'reset' ? 'Enter a new password.' : 'Enter your password.'
@@ -167,71 +184,34 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
   }
 
-  return (
-    <div className="page-container auth-page-shell">
-      <div className="obsidian-card auth-card">
-        <div className="segmented-control auth-mode-switch" role="group" aria-label="Authentication mode">
-          <button
-            type="button"
-            aria-pressed={mode === 'signin'}
-            className={mode === 'signin' ? 'is-active' : ''}
-            onClick={() => handleModeChange('signin')}
-          >
-            Sign in
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'signup'}
-            className={mode === 'signup' ? 'is-active' : ''}
-            onClick={() => handleModeChange('signup')}
-          >
-            Create account
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'forgot' || mode === 'reset'}
-            className={mode === 'forgot' || mode === 'reset' ? 'is-active' : ''}
-            onClick={() => handleModeChange('forgot')}
-          >
-            Reset password
-          </button>
-        </div>
+  const filled = {
+    signin: [email, password],
+    signup: [name, email, password],
+    forgot: [email],
+    reset: [resetToken, password],
+  }[mode]
+  const share = filled.filter(Boolean).length / filled.length
 
-        <h1 id="auth-heading" className="auth-title">
-          {mode === 'signup'
-            ? 'Create your Esc account'
-            : mode === 'forgot'
-              ? 'Reset your password'
-              : mode === 'reset'
-                ? 'Set a new password'
-                : 'Sign in to Esc'}
-        </h1>
-        <p className="auth-subtitle">
-          {mode === 'signup'
-            ? 'Provision your Esc billing profile and Razorpay subscription in seconds.'
-            : mode === 'forgot'
-              ? 'Request a 15-minute reset link via configured email or enter a CLI-issued reset token.'
-              : mode === 'reset'
-                ? 'Enter your reset token and choose a new password of at least 8 characters.'
-                : 'Access your Razorpay subscription, monthly operational quota, and CLI keys.'}
-        </p>
+  return (
+    <div className="esc-ui acct acct-auth">
+      <div>
+        <h1 id="auth-heading">{TITLES[mode]}</h1>
 
         {serverError && (
-          <div className="feedback-alert is-error" role="alert">
+          <p className="notice is-error" role="alert">
             {serverError}
-          </div>
+          </p>
         )}
-
         {infoMessage && (
-          <div className="feedback-alert is-info" role="status">
+          <p className="notice" role="status">
             {infoMessage}
-          </div>
+          </p>
         )}
 
-        <form method="POST" onSubmit={handleSubmit} noValidate aria-labelledby="auth-heading">
+        <form method="POST" className="acct-form" onSubmit={handleSubmit} noValidate aria-labelledby="auth-heading">
           {mode === 'signup' && (
-            <div className="form-field">
-              <label htmlFor="auth-name" className="form-label">
+            <div className="acct-field">
+              <label htmlFor="auth-name">
                 Full name
               </label>
               <input
@@ -250,10 +230,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   handleFieldInput('name', e.target.value)
                 }}
                 onBlur={(e) => handleBlur('name', e.target.value)}
-                className="form-input"
               />
               {errors.name && (
-                <p id="auth-name-error" className="field-error" role="status">
+                <p id="auth-name-error" className="acct-error" role="status">
                   {errors.name}
                 </p>
               )}
@@ -261,9 +240,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           )}
 
           {mode !== 'reset' && (
-            <div className="form-field">
-              <label htmlFor="auth-email" className="form-label">
-                Email address
+            <div className="acct-field">
+              <label htmlFor="auth-email">
+                Email
               </label>
               <input
                 ref={emailRef}
@@ -285,10 +264,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   handleFieldInput('email', e.target.value)
                 }}
                 onBlur={(e) => handleBlur('email', e.target.value)}
-                className="form-input"
               />
               {errors.email && (
-                <p id="auth-email-error" className="field-error" role="status">
+                <p id="auth-email-error" className="acct-error" role="status">
                   {errors.email}
                 </p>
               )}
@@ -296,9 +274,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           )}
 
           {mode === 'reset' && (
-            <div className="form-field">
-              <label htmlFor="auth-reset-token" className="form-label">
-                Reset token
+            <div className="acct-field">
+              <label htmlFor="auth-reset-token">
+                Reset code
               </label>
               <input
                 ref={tokenRef}
@@ -309,7 +287,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 autoCorrect="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="esc_rst_..."
                 enterKeyHint="next"
                 required
                 aria-invalid={errors.token ? 'true' : undefined}
@@ -320,10 +297,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   handleFieldInput('token', e.target.value)
                 }}
                 onBlur={(e) => handleBlur('token', e.target.value)}
-                className="form-input"
               />
               {errors.token && (
-                <p id="auth-token-error" className="field-error" role="status">
+                <p id="auth-token-error" className="acct-error" role="status">
                   {errors.token}
                 </p>
               )}
@@ -331,104 +307,87 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           )}
 
           {mode !== 'forgot' && (
-            <div className="form-field">
-              <div className="password-label-row">
-                <label htmlFor="auth-password" className="form-label">
-                  {mode === 'reset' ? 'New password' : 'Password'}
-                </label>
+            <div className="acct-field">
+              <label htmlFor="auth-password">{mode === 'reset' ? 'New password' : 'Password'}</label>
+              <div className="acct-input">
+                <input
+                  ref={passwordRef}
+                  id="auth-password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                  minLength={8}
+                  enterKeyHint="done"
+                  required
+                  aria-invalid={errors.password ? 'true' : undefined}
+                  aria-describedby={
+                    [errors.password && 'auth-password-error', mode !== 'signin' && 'auth-password-hint']
+                      .filter(Boolean)
+                      .join(' ') || undefined
+                  }
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    handleFieldInput('password', e.target.value)
+                  }}
+                  onBlur={(e) => handleBlur('password', e.target.value)}
+                />
                 <button
                   type="button"
-                  className="btn-password-toggle"
                   aria-pressed={showPassword}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-label="Show password"
                   onClick={() => setShowPassword((prev) => !prev)}
                 >
                   {showPassword ? 'Hide' : 'Show'}
                 </button>
               </div>
-              <input
-                ref={passwordRef}
-                id="auth-password"
-                name="password"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-                minLength={8}
-                enterKeyHint="done"
-                required
-                aria-invalid={errors.password ? 'true' : undefined}
-                aria-describedby={
-                  errors.password
-                    ? 'auth-password-error auth-password-hint'
-                    : 'auth-password-hint'
-                }
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value)
-                  handleFieldInput('password', e.target.value)
-                }}
-                onBlur={(e) => handleBlur('password', e.target.value)}
-                className="form-input"
-              />
-              <div className="password-label-row">
-                <p id="auth-password-hint" className="field-hint">
-                  {mode === 'signin' ? 'Enter your account password.' : 'Use 8 or more characters.'}
+              {mode !== 'signin' && (
+                <p id="auth-password-hint" className="acct-hint">
+                  Use 8 or more characters.
                 </p>
-                {mode === 'signin' && (
-                  <button
-                    type="button"
-                    className="btn-link-inline"
-                    onClick={() => handleModeChange('forgot')}
-                  >
-                    Forgot password?
-                  </button>
-                )}
-              </div>
+              )}
               {errors.password && (
-                <p id="auth-password-error" className="field-error" role="status">
+                <p id="auth-password-error" className="acct-error" role="status">
                   {errors.password}
                 </p>
               )}
             </div>
           )}
 
-          <button type="submit" className="btn-primary-solid btn-full" disabled={submitting}>
-            {submitting
-              ? mode === 'signup'
-                ? 'Creating account...'
-                : mode === 'forgot'
-                  ? 'Sending instructions...'
-                  : mode === 'reset'
-                    ? 'Updating password...'
-                    : 'Signing in...'
-              : mode === 'signup'
-                ? 'Create account'
-                : mode === 'forgot'
-                  ? 'Send reset link'
-                  : mode === 'reset'
-                    ? 'Update password'
-                    : 'Sign in'}
+          <button type="submit" className="acct-main" disabled={submitting}>
+            {submitting ? SUBMIT[mode].busy : SUBMIT[mode].idle}
           </button>
+        </form>
 
-          {(mode === 'forgot' || mode === 'reset') && (
-            <div className="auth-aux-links">
-              <button
-                type="button"
-                className="btn-link-inline"
-                onClick={() => handleModeChange(mode === 'forgot' ? 'reset' : 'forgot')}
-              >
-                {mode === 'forgot' ? 'Already have a reset token?' : 'Need a new reset email?'}
+        <div className="acct-links">
+          {mode === 'signin' && (
+            <>
+              <button type="button" onClick={() => handleModeChange('forgot')}>
+                Forgot password?
               </button>
-              <button
-                type="button"
-                className="btn-link-inline"
-                onClick={() => handleModeChange('signin')}
-              >
+              <button type="button" onClick={() => handleModeChange('signup')}>
+                Create an account
+              </button>
+            </>
+          )}
+          {mode === 'signup' && (
+            <button type="button" onClick={() => handleModeChange('signin')}>
+              I have an account
+            </button>
+          )}
+          {(mode === 'forgot' || mode === 'reset') && (
+            <>
+              <button type="button" onClick={() => handleModeChange('signin')}>
                 Back to sign in
               </button>
-            </div>
+              <button type="button" onClick={() => handleModeChange(mode === 'forgot' ? 'reset' : 'forgot')}>
+                {mode === 'forgot' ? 'I have a reset code' : 'Send a new link'}
+              </button>
+            </>
           )}
-        </form>
+        </div>
       </div>
+      <Tiles lit={Math.round(8 + share * 92)} />
     </div>
   )
 }

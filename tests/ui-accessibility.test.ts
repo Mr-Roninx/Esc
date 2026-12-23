@@ -7,6 +7,7 @@ describe('Commercial 3-Page Web UI & Accessibility Audit', () => {
   const landingFile = path.resolve('packages/ui/src/LandingPage.tsx')
   const paymentFile = path.resolve('packages/ui/src/PaymentPage.tsx')
   const authFile = path.resolve('packages/ui/src/AuthPage.tsx')
+  const usageFile = path.resolve('packages/ui/src/UsagePage.tsx')
 
   it('removes legacy Workbench pages and limits App.tsx routes to Landing, Payment, and Auth', () => {
     const removedComponents = [
@@ -27,8 +28,8 @@ describe('Commercial 3-Page Web UI & Accessibility Audit', () => {
     expect((appContent.match(/<h1\b/g) || []).length).toBe(0)
   })
 
-  it('enforces a single H1 landmark on each of Landing, Payment, and Auth pages', () => {
-    for (const file of [landingFile, paymentFile, authFile]) {
+  it('enforces a single H1 landmark on each of Landing, Payment, Usage, and Auth pages', () => {
+    for (const file of [landingFile, paymentFile, usageFile, authFile]) {
       expect(fs.existsSync(file)).toBe(true)
       const content = fs.readFileSync(file, 'utf-8')
       expect((content.match(/<h1\b/g) || []).length).toBe(1)
@@ -53,5 +54,16 @@ describe('Commercial 3-Page Web UI & Accessibility Audit', () => {
     expect(paymentContent).toContain('type="radio"')
     expect(paymentContent).toContain('role="alert"')
     expect(paymentContent).toContain('role="status"')
+  })
+
+  it('labels the meter, forms and messages on UsagePage', () => {
+    const usageContent = fs.readFileSync(usageFile, 'utf-8')
+    expect(usageContent).toContain('role="meter"')
+    expect(usageContent).toContain('aria-valuetext=')
+    expect(usageContent).toContain('htmlFor="current-password"')
+    expect(usageContent).toContain('htmlFor="new-password"')
+    expect(usageContent).toContain('aria-expanded={open}')
+    expect(usageContent).toContain('role="alert"')
+    expect(usageContent).toContain('role="status"')
   })
 })

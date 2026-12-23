@@ -1,0 +1,8 @@
+/* Instrument Sans, SIL Open Font License. Keep instrument-sans-OFL.txt with this file. */
+@font-face {
+  font-family: "Instrument Sans";
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("./instrument-sans.woff2") format("woff2");
+}
