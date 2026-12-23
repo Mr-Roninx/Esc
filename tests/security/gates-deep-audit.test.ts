@@ -195,6 +195,10 @@ describe('Comprehensive Operational Gate Review & Security Risk Audit', () => {
       expect(() => {
         SecurityAuthorizer.assertPathContained(root, '..\\..\\etc\\shadow')
       }).toThrowError(/SECURITY_VIOLATION/)
+
+      // 4. A backslash that stays inside the project is fine
+      const inside = 'src\\components\\nav.tsx'
+      expect(SecurityAuthorizer.assertPathContained(root, inside)).toBe(path.resolve(root, inside))
     })
 
     it('enforces RBAC principal boundaries and rejects unauthorized agent capabilities', () => {

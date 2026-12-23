@@ -4,10 +4,11 @@ import * as crypto from 'crypto'
 import { performance } from 'perf_hooks'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { makeTempProject, cleanup, dbPath, seedProject } from '../helpers'
-import { DB, extractRoutes, parseTypescriptFile, Packer, Graph } from '@esc/dictionary'
+import { DB, extractRoutes, parseTypescriptFile, Packer, Graph, SecurityAuthorizer } from '@esc/dictionary'
 import { computeBlastRadius } from '../../packages/cli/src/commands/blast'
 import { generateKey, validateKey } from '../../packages/cli/src/commands/key'
 import { cmdQuality, evaluateMemoryStability } from '../../packages/cli/src/commands/quality'
+import { workspacePath } from '../../packages/cli/src/workspace-boundary'
 
 describe('Esc Comprehensive Quality Evaluation Scorecard', () => {
   let root: string
@@ -271,9 +272,8 @@ describe('Esc Comprehensive Quality Evaluation Scorecard', () => {
 
       const normalizedRoot = path.resolve(root)
       for (const p of malicious) {
-        const resolved = path.resolve(normalizedRoot, p)
-        const isEscaped = !resolved.startsWith(normalizedRoot + path.sep) && resolved !== normalizedRoot
-        expect(isEscaped).toBe(true)
+        expect(() => SecurityAuthorizer.assertPathContained(normalizedRoot, p)).toThrow()
+        expect(() => workspacePath(normalizedRoot, p)).toThrow()
       }
     })
   })

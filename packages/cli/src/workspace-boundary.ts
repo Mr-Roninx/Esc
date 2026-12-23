@@ -14,7 +14,9 @@ export function workspacePath(root: string, target: string): string {
         !relative.startsWith(`..${path.sep}`))
     );
   };
-  if (!inside(candidate)) throw new Error('Storage path escapes workspace');
+  // Linux and macOS take "\\" as part of a name, but the path may later be used on Windows
+  const windowsCandidate = path.resolve(base, path.relative(base, candidate).replace(/\\/g, '/'));
+  if (!inside(candidate) || !inside(windowsCandidate)) throw new Error('Storage path escapes workspace');
   let ancestor = candidate;
   while (!fs.existsSync(ancestor)) ancestor = path.dirname(ancestor);
   if (!inside(fs.realpathSync(ancestor)))

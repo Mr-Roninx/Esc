@@ -99,7 +99,8 @@
 - Why: Render's free servers lose their disk on every restart, and all accounts with it. `DATABASE_URL` alone is ignored, because Esc also runs inside projects that have their own.
 - Verified: 15 tests against a local Postgres 17 (lost connection, refused save, two servers, repeated payment), the built server force-killed and restarted on an empty folder, and the Docker image. Build, typecheck, lint and 23/23 browser checks pass. Vitest: 526 passed, 1 skipped, 1 speed limit failed under load and passed 3/3 alone.
 - Neon: `neon.ts`, `@neon/config` and `@neon/env` added by `neon init`; `neon deploy` run. On a temporary Neon branch, since deleted: sign-up, a second server, 8 sign-ups on two servers at once (4 saved, 4 told to retry, all as reported), forced stop and sign-in on an empty folder.
-- Not done / risks: Not live yet. The Neon project is in Ohio and the Render server in Oregon, which adds a delay to each request. The Postgres tests are skipped in GitHub's checks, which have no database. Rollback: set `ESC_ACCOUNT_STORE=files`.
+- Live since 2026-12-23: sign-up, forced restart and sign-in checked on the public site; the test account was removed.
+- Not done / risks: A real purchase on the live site is untested. The Neon project is in Ohio and the Render server in Oregon, which adds a delay to each request. The Postgres tests are skipped in GitHub's checks, which have no database. Rollback: set `ESC_ACCOUNT_STORE=files`.
 
 ## 2026-12-23 | Package security updates
 - Request: Fix the known package security problems.
@@ -107,3 +108,10 @@
 - Why: One was critical and made GitHub's security check fail.
 - Verified: `npm audit --audit-level=high` passes. Build, typecheck, lint, 527 tests (1 skipped, with a local Postgres) and 23/23 browser checks pass.
 - Not done / risks: One low problem is left in esbuild 0.27.7, used by tsup 8. It concerns esbuild's development server, which this project does not use through tsup. The fix needs tsup 9. Rollback: restore the previous `package-lock.json`.
+
+## 2026-12-23 | Windows-style paths are refused on Linux too
+- Request: Fix the four tests that fail in GitHub's Linux check.
+- Changed: `packages/cli/src/workspace-boundary.ts` and `packages/dictionary/src/security/authorizer.ts` also read `\` as a folder separator when they check that a path stays inside the project. `tests/quality/quality-audit.test.ts` now tests these two checks instead of Node's own path function. `tests/security/gates-deep-audit.test.ts` also checks that a harmless `\` is allowed.
+- Why: On Linux `..\\..\\etc` is one odd file name, so nothing escaped, but the tests expect it to be refused. Lint failures had kept them from running there.
+- Verified: In a Linux container the four tests fail with the old code and pass with the new. Windows: build, typecheck, lint and 518 tests pass (10 skipped, 9 of them need a database).
+- Not done / risks: One speed limit in `scalability-benchmark` was missed in the container (11.3 ms, limit 10). Rollback: revert the commit.

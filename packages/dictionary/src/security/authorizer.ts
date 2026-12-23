@@ -79,8 +79,13 @@ export class SecurityAuthorizer {
   public static assertPathContained(projectRoot: string, targetPath: string): string {
     const resolvedRoot = path.resolve(projectRoot)
     const resolvedTarget = path.resolve(projectRoot, targetPath)
+    // Linux and macOS take "\\" as part of a name, but the path may later be used on Windows
+    const windowsTarget = path.resolve(
+      resolvedRoot,
+      path.relative(resolvedRoot, resolvedTarget).replace(/\\/g, '/')
+    )
 
-    if (!this.isWithinRoot(resolvedRoot, resolvedTarget)) {
+    if (!this.isWithinRoot(resolvedRoot, resolvedTarget) || !this.isWithinRoot(resolvedRoot, windowsTarget)) {
       throw ErrorTaxonomy.securityViolation(
         `Path escape detected: '${targetPath}' resolves outside project root '${projectRoot}'`
       )
