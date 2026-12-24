@@ -2,7 +2,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { JsonlStore } from '../store/jsonl'
 import { DB } from '../store/db'
-import { TestNode, FlowNode } from '../model/node-types'
+import { TestNode, FlowNode, RouteNode } from '../model/node-types'
+import type { Edge } from '../model/edge-types'
 import { createTestEvidence } from '../model/evidence'
 
 export type TestStatus = 'discovered' | 'selected' | 'executed' | 'passed' | 'failed' | 'stale'
@@ -14,6 +15,13 @@ export interface TestImpactReport {
   transitiveTests: TestNode[]
   uncoveredFlows: string[]
   recommendedCommand?: string
+}
+
+/** The file an import like `../src/shop` leads to. */
+function findFile(target: string, files: Set<string>): string | undefined {
+  const endings = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js']
+  const file = endings.map((ending) => target + ending).find((candidate) => files.has(candidate))
+  return file && `file:${file}`
 }
 
 export class TestIntelligenceEngine {
@@ -31,6 +39,14 @@ export class TestIntelligenceEngine {
     const discovered: TestNode[] = []
     const graphFiles = this.store.getNodes().filter((n) => n.kind === 'file') as any[]
     const filePaths = graphFiles.map((f) => f.path)
+    const allFiles = new Set<string>(filePaths.map((file) => file.replace(/\\/g, '/')))
+    const importsOf = new Map<string, string[]>()
+    for (const edge of this.store.getEdges('imports')) {
+      if (edge.to.startsWith('file:')) importsOf.set(edge.from, [...(importsOf.get(edge.from) ?? []), edge.to])
+    }
+    const routes = this.store.getNodes<RouteNode>('route')
+    const links: Edge[] = []
+    const knownLinks = [...this.store.getEdges('covers'), ...this.store.getEdges('validates')]
 
     const testFilePatterns = [
       /\.(test|spec)\.(ts|js|tsx|jsx|mjs)$/,
@@ -47,6 +63,7 @@ export class TestIntelligenceEngine {
       if (!fs.existsSync(fullPath)) continue
 
       const testsInFile = this.parseTestFile(relPath, fullPath)
+      const imported = importsOf.get(`file:${relPath}`) ?? []
       for (const t of testsInFile) {
         discovered.push(t)
         this.store.upsertNode(t)
@@ -69,40 +86,26 @@ export class TestIntelligenceEngine {
           }
         }
 
-        // Link test edges to covered files and routes
-        for (const sym of t.targetSymbols ?? []) {
-          this.store.upsertEdge({
-            from: t.id,
-            to: sym.startsWith('symbol:') ? sym : `symbol:${sym}`,
-            kind: 'covers',
-            source: 'test',
-            resolved: true,
-            evidence: [
-              createTestEvidence({
-                file: t.file,
-                testName: t.testName,
-              }),
-            ],
-          })
+        // Link the test to the files it imports and the routes it calls
+        const evidence = [createTestEvidence({ file: t.file, testName: t.testName })]
+        const covered = [...imported, ...(t.targetSymbols ?? []).flatMap((target) => findFile(target, allFiles) ?? [])]
+        const called = routes.filter((route) => t.targetRoutes?.includes(route.path.replace(/^\//, '')))
+        for (const to of new Set(covered)) {
+          links.push({ from: t.id, to, kind: 'covers', source: 'test', resolved: true, evidence })
         }
-
-        for (const rt of t.targetRoutes ?? []) {
-          this.store.upsertEdge({
-            from: t.id,
-            to: rt.startsWith('route:') ? rt : `route:${rt}`,
-            kind: 'validates',
-            source: 'test',
-            resolved: true,
-            evidence: [
-              createTestEvidence({
-                file: t.file,
-                testName: t.testName,
-              }),
-            ],
-          })
+        for (const route of called) {
+          links.push({ from: t.id, to: route.id, kind: 'validates', source: 'test', resolved: true, evidence })
         }
       }
     }
+
+    // Links of an earlier run can lead to files and routes that have since moved or gone
+    const found = new Set(discovered.map((t) => t.id))
+    const wanted = new Set(links.map((link) => `${link.from}->${link.to}`))
+    this.store.deleteEdges(
+      knownLinks.filter((link) => found.has(link.from) && link.source === 'test' && !wanted.has(`${link.from}->${link.to}`))
+    )
+    this.store.upsertEdges(links)
 
     return discovered
   }

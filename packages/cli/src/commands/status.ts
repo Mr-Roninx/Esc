@@ -1,7 +1,8 @@
-import { loadConfig, Config } from '../config'
+import { loadConfig, requireProject, Config } from '../config'
 import { DB, SchemaMigrator, JsonlStore } from '@esc/dictionary'
 
 export async function cmdStatus(options: { json?: boolean } = {}): Promise<void> {
+  requireProject(process.cwd())
   const config: Config = loadConfig()
   const db = new DB(config.databasePath)
 

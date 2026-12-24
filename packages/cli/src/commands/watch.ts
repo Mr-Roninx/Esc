@@ -1,8 +1,10 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { loadConfig, Config } from '../config'
-import { DB, Scanner, Graph, Packer, SyncOrchestrator } from '@esc/dictionary'
-import { syncFile, deleteFileFromSync } from './sync'
+import { SyncOrchestrator } from '@esc/dictionary'
+import { loadConfig, requireProject } from '../config'
+import { updateMap } from './revision-helper'
+
+const DEBOUNCE_MS = 200
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -74,77 +76,51 @@ export async function cmdWatch(subcommand?: string, args: string[] = []): Promis
     process.exit(0)
   }
 
-  // Continuous interactive watch daemon mode
-  const config: Config = loadConfig()
-  console.log(`[esc watch] Starting real-time incremental watcher at: ${projectRoot}`)
-  const db = new DB(config.databasePath)
-  const scanner = new Scanner(projectRoot, config.concurrency)
-  const graph = new Graph()
-  const packer = new Packer(graph, db)
+  // Stay open and update the map after every change
+  requireProject(projectRoot)
+  const { noLlm } = loadConfig({}, projectRoot)
+  const changed = new Set<string>()
+  let timer: NodeJS.Timeout | undefined
+  let updating = false
 
-  const pendingUpdates = new Map<string, NodeJS.Timeout>()
-  const DEBOUNCE_MS = 80
-
-  const shouldIgnore = (filePath: string): boolean => {
-    const parts = filePath.replace(/\\/g, '/').split('/')
-    return parts.some((p) => IGNORED_DIRS.has(p))
-  }
-
-  const processChange = async (filename: string) => {
-    const fullPath = path.resolve(projectRoot, filename).replace(/\\/g, '/')
-    const relPath = path.relative(projectRoot, fullPath).replace(/\\/g, '/')
-
-    if (shouldIgnore(relPath)) return
-
-    const startTime = Date.now()
-    if (fs.existsSync(fullPath)) {
+  const update = async () => {
+    if (updating) return // Changes made meanwhile are picked up when this update ends
+    updating = true
+    while (changed.size > 0) {
+      const files = [...changed]
+      changed.clear()
+      const started = Date.now()
       try {
-        const stat = fs.statSync(fullPath)
-        if (stat.isDirectory()) return
-
-        await syncFile(fullPath, projectRoot, db, scanner, packer)
-        const elapsed = Date.now() - startTime
-        const nodeCount = db.getNodes3D().length
-        console.log(`[esc watch] ~ Hot-synced ${relPath} (${elapsed}ms) | 3D Nodes: ${nodeCount}`)
-      } catch {
-        // Silently skip transient locks
+        const { revision, stats } = await updateMap(projectRoot, { noLlm })
+        const names = files.length > 3 ? `${files.length} files` : files.join(', ')
+        console.log(`[esc watch] Updated ${names} (${Date.now() - started}ms) | rev-${revision}, ${stats.symbolsExtracted} symbols`)
+      } catch (err) {
+        console.error(`[esc watch] Update failed, the next change tries again: ${(err as Error).message}`)
       }
-    } else {
-      deleteFileFromSync(fullPath, db)
-      console.log(`[esc watch] - Removed ${relPath} from 3D Knowledge Graph`)
     }
+    updating = false
   }
 
-  try {
-    const watcher = fs.watch(projectRoot, { recursive: true }, (_eventType, filename) => {
-      if (!filename) return
-      const normalized = filename.replace(/\\/g, '/')
-      if (shouldIgnore(normalized)) return
-
-      const existing = pendingUpdates.get(normalized)
-      if (existing) clearTimeout(existing)
-
-      const timer = setTimeout(() => {
-        pendingUpdates.delete(normalized)
-        processChange(normalized)
-      }, DEBOUNCE_MS)
-
-      pendingUpdates.set(normalized, timer)
-    })
-
-    console.log(`[esc watch] Watching for file changes (Debounce: ${DEBOUNCE_MS}ms). Press Ctrl+C to stop.`)
-
-    const cleanup = () => {
-      console.log('\n[esc watch] Shutting down watcher...')
-      watcher.close()
-      db.close()
-      process.exit(0)
+  console.log(`[esc watch] Starting real-time incremental watcher at: ${projectRoot}`)
+  const watcher = fs.watch(projectRoot, { recursive: true }, (_eventType, filename) => {
+    const file = filename?.replace(/\\/g, '/')
+    if (!file || file.split('/').some((part) => IGNORED_DIRS.has(part))) return
+    try {
+      if (fs.statSync(path.join(projectRoot, file)).isDirectory()) return
+    } catch {
+      // Deleted, which is a change too
     }
+    changed.add(file)
+    clearTimeout(timer)
+    timer = setTimeout(update, DEBOUNCE_MS)
+  })
+  console.log(`[esc watch] Watching for file changes (Debounce: ${DEBOUNCE_MS}ms). Press Ctrl+C to stop.`)
 
-    process.on('SIGINT', cleanup)
-    process.on('SIGTERM', cleanup)
-  } catch (err) {
-    console.error(`[esc watch] Error initializing file watcher:`, err)
-    db.close()
+  const stop = () => {
+    console.log('\n[esc watch] Shutting down watcher...')
+    watcher.close()
+    process.exit(0)
   }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
 }

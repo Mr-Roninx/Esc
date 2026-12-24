@@ -1,5 +1,6 @@
 import { JsonlStore, ViewRenderer, CORE_VIEWS, EXTENDED_VIEWS, ALL_VIEWS } from '@esc/dictionary'
 import { requireProject } from '../config'
+import { oneOf } from './options'
 
 interface ViewOptions {
   level?: number
@@ -23,7 +24,7 @@ export function cmdView(kind: string, options: ViewOptions): void {
   const renderer = new ViewRenderer(store)
 
   const detailLevel = (options.level ?? 0) as 0 | 1 | 2
-  const outputFormat = (options.format ?? 'mermaid') as 'mermaid' | 'json' | 'html'
+  const outputFormat = oneOf('format', options.format ?? 'mermaid', ['mermaid', 'json', 'html'])
 
   const result = renderer.render({
     store,

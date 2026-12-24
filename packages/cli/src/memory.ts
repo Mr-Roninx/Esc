@@ -18,6 +18,7 @@ import {
   type DecisionNode,
 } from '@esc/dictionary'
 import { atomicWritePrivateFile } from './atomic-file'
+import { findNodes } from './commands/find-node'
 import { loadConfig } from './config'
 import { workspacePath } from './workspace-boundary'
 
@@ -300,6 +301,14 @@ function insertDecisionCard(db: DB, projectRoot: string, id: string, content: st
   db.insertCard(id, 'decision', id, content, relative, 1.0)
 }
 
+/** The id of what a decision is about. Refuses something that is neither on the map nor a file here. */
+function decidedOn(projectRoot: string, target: string): string {
+  const found = findNodes(new JsonlStore(projectRoot), target)
+  if (found.length === 1) return found[0].id
+  if (found.length > 1 || fs.existsSync(workspacePath(projectRoot, target.replace(/^file:/, '')))) return target
+  throw new Error(`Nothing on the map is called "${target}". The decision was not saved.`)
+}
+
 /** Saves a decision everywhere it is looked up: its own file, the map, search, the task and the history. */
 export function recordDecision(
   projectRoot: string,
@@ -312,7 +321,8 @@ export function recordDecision(
     agentId?: string
   }
 ): { decisionId: string; file: string; eventId: string; taskId?: string } {
-  const { text, rationale, on, reviewIf, agentId } = input
+  const { text, rationale, reviewIf, agentId } = input
+  const on = input.on && decidedOn(projectRoot, input.on)
   const decisionId = newId('decision')
   const date = new Date().toISOString()
   const file = decisionFile(projectRoot, decisionId)

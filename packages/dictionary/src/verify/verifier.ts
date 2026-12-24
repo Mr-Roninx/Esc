@@ -10,7 +10,9 @@ import {
   isRouteNode,
   isSymbolNode,
 } from '../model/node-types'
+import type { Edge } from '../model/edge-types'
 import { fileHash } from '../core/hashing'
+import { namesUsedIn } from './mentions'
 
 export interface Violation {
   type: string
@@ -83,7 +85,19 @@ export class Verifier {
     // 3. Dead / Untracked Exports (Symbols exported but never imported or called)
     const symbols = this.store.getNodes<SymbolNode>('symbol')
     const importEdges = this.store.getEdges('imports')
-    const callEdges = this.store.getEdges('calls')
+    const usedIds = new Set(
+      ['calls', 'depends_on', 'renders'].flatMap((kind) => this.store.getEdges(kind as Edge['kind']).map((e) => e.to))
+    )
+    const namesByFile = new Map<string, Set<string>>()
+    const usedInOwnFile = (sym: SymbolNode): boolean => {
+      let names = namesByFile.get(sym.file)
+      if (!names) {
+        const fullPath = path.join(this.projectRoot, sym.file)
+        names = fs.existsSync(fullPath) ? namesUsedIn(sym.file, fs.readFileSync(fullPath, 'utf-8')) : new Set<string>()
+        namesByFile.set(sym.file, names)
+      }
+      return names.has(sym.name)
+    }
     const entryPoints = new Set<string>()
 
     const projectNodes = this.store.getNodes('project')
@@ -104,18 +118,11 @@ export class Verifier {
         continue
       }
 
-      // Check exact symbol call target instead of substring match
-      const isCalled = callEdges.some(
-        (e) =>
-          e.to === sym.id ||
-          e.to === `symbol:${sym.name}` ||
-          e.to.endsWith(`#${sym.name}`) ||
-          e.to.endsWith(`.${sym.name}`)
-      )
+      const isLinked = usedIds.has(sym.id) || usedIds.has(sym.id.replace('symbol:', 'component:'))
       // Check if file is imported
       const isFileImported = importEdges.some((e) => e.to === `file:${sym.file}`)
 
-      if (!isCalled && !isFileImported && sym.symbolKind === 'function') {
+      if (!isLinked && !isFileImported && sym.symbolKind === 'function' && !usedInOwnFile(sym)) {
         violations.push({
           type: 'dead-export',
           message: `Function "${sym.name}" in "${sym.file}" appears to be unused or uncalled`,

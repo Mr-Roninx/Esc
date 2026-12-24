@@ -67,10 +67,12 @@ export class DatabaseAdapter implements EscAdapter {
       }
 
       // CREATE TABLE [IF NOT EXISTS] tableName ( ... )
-      const tableRegex = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"']?[a-zA-Z0-9_]+[`"']?)\s*\(([\s\S]*?)\);/gi
+      // The name may have a schema in front: public.jobs, "public"."jobs"
+      const tableRegex = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[`"']?\w+[`"']?\s*\.\s*)?([`"']?\w+[`"']?)\s*\(([\s\S]*?)\);/gi
+      const statements = content.replace(/--.*$/gm, '')
       let tableMatch: RegExpExecArray | null
 
-      while ((tableMatch = tableRegex.exec(content)) !== null) {
+      while ((tableMatch = tableRegex.exec(statements)) !== null) {
         const rawTableName = tableMatch[1].replace(/[`"']/g, '')
         const body = tableMatch[2]
         const columns: string[] = []
@@ -82,8 +84,7 @@ export class DatabaseAdapter implements EscAdapter {
             !trimmed ||
             trimmed.toUpperCase().startsWith('PRIMARY KEY') ||
             trimmed.toUpperCase().startsWith('FOREIGN KEY') ||
-            trimmed.toUpperCase().startsWith('CONSTRAINT') ||
-            trimmed.startsWith('--')
+            /^(?:CONSTRAINT|UNIQUE|CHECK|EXCLUDE)\b/i.test(trimmed)
           ) {
             continue
           }

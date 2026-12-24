@@ -78,6 +78,8 @@ export interface Edge {
   verification?: 'source_verified' | 'unverified' | 'stale' | 'failed'
   observed_at_revision?: number | string
   environment?: string
+  /** What the code says, for a link Esc worked out. Every update works it out again from this. */
+  written?: string
 }
 
 export interface EdgeRecord extends Edge {

@@ -4,7 +4,7 @@ import { JsonlStore } from '../store/jsonl'
 import { fileHash } from '../core/hashing'
 import { isFileNode, FileNode, FlowNode } from '../model/node-types'
 import { SecurityAuthorizer } from '../security/authorizer'
-import { DB } from '../store/db'
+import type { Edge } from '../model/edge-types'
 
 
 export type RepairState = 'detected' | 'repair_pending' | 'repaired' | 'requires_review'
@@ -16,6 +16,7 @@ export interface RepairIssue {
   description: string
   suggestedAction: 'prune' | 'refresh' | 'review' | 'clean'
   state: RepairState
+  edge?: Edge
 }
 
 export interface RepairReport {
@@ -25,6 +26,8 @@ export interface RepairReport {
   refreshedCards: number
   flaggedForReview: string[]
   details: string[]
+  /** Files changed or were deleted since the last update, so one has to run to finish the repair. */
+  needsUpdate: boolean
 }
 
 export class GraphRepairService {
@@ -45,7 +48,9 @@ export class GraphRepairService {
     // 1. Dangling edge check
     for (const edge of allEdges) {
       const fromExists = nodeIds.has(edge.from)
-      const toExists = nodeIds.has(edge.to)
+      // An unresolved link names something outside the project, such as a component of a package.
+      // It is only broken when it points to a file, because every file is on the map.
+      const toExists = nodeIds.has(edge.to) || (!edge.resolved && !edge.to.startsWith('file:'))
 
       if (!fromExists || !toExists) {
         issues.push({
@@ -55,6 +60,7 @@ export class GraphRepairService {
           description: `Edge points to nonexistent node: ${!fromExists ? edge.from : edge.to}`,
           suggestedAction: 'prune',
           state: 'detected',
+          edge,
         })
       }
     }
@@ -109,6 +115,7 @@ export class GraphRepairService {
     const issues = this.detectIssues()
     let prunedEdges = 0
     let refreshedCards = 0
+    const needsUpdate = issues.some((issue) => issue.type === 'stale_card')
     const flaggedForReview: string[] = []
     const details: string[] = []
 
@@ -120,6 +127,7 @@ export class GraphRepairService {
         refreshedCards: 0,
         flaggedForReview: [],
         details: ['Graph is clean and healthy. No dangling references or stale cards found.'],
+        needsUpdate,
       }
     }
 
@@ -131,67 +139,31 @@ export class GraphRepairService {
         refreshedCards: issues.filter((i) => i.suggestedAction === 'refresh').length,
         flaggedForReview: issues.filter((i) => i.suggestedAction === 'review').map((i) => i.target),
         details: issues.map((i) => `[${i.suggestedAction.toUpperCase()}] ${i.description}`),
+        needsUpdate,
       }
     }
 
     // Perform Repairs
     for (const issue of issues) {
       if (issue.type === 'dangling_edge') {
-        const raw = issue.id.replace(/^issue:edge:/, '')
-        const parts = raw.split('->')
-        if (parts.length >= 2) {
-          const from = parts[0]
-          const to = parts[1]
-          const kind = parts[2]
-          const edge = this.store
-            .getEdges()
-            .find((e) => e.from === from && e.to === to && (!kind || e.kind === kind))
-          if (edge) {
-            this.store.deleteEdge(edge.from, edge.to, edge.kind)
-            prunedEdges++
-            details.push(`Pruned dangling edge: ${from} -> ${to} (${edge.kind})`)
-          }
-        }
+        const { edge } = issue
+        if (!edge) continue
+        this.store.deleteEdge(edge.from, edge.to, edge.kind)
+        prunedEdges++
+        details.push(`Pruned dangling edge: ${edge.from} -> ${edge.to} (${edge.kind})`)
       } else if (issue.type === 'stale_card') {
+        // What the file holds only changes on the map when an update runs
         const fileNode = this.store.getNode<FileNode>(issue.target)
-        if (fileNode && isFileNode(fileNode)) {
-          const fullPath = SecurityAuthorizer.assertPathContained(this.projectRoot, fileNode.path)
-          if (fs.existsSync(fullPath)) {
-            fileNode.hash = fileHash(fullPath)
-            fileNode.lastAnalyzed = new Date().toISOString()
-            this.store.upsertNode(fileNode)
-            refreshedCards++
-            details.push(`Refreshed stale card hash for: ${fileNode.path}`)
-
-            // Keep SQLite files & FTS projection aligned if DB exists
-            const dbPath = path.join(this.projectRoot, '.esc', 'database.sqlite')
-            if (fs.existsSync(dbPath)) {
-              try {
-                const db = new DB(dbPath)
-                try {
-                  const stat = fs.statSync(fullPath)
-                  db.insertFile(fileNode.hash, fileNode.path, stat.size, stat.mtimeMs, 'indexed')
-                  const summary = `${fileNode.path} ${fileNode.purpose?.text || ''} ${(fileNode.exports || []).map((e) => e.name).join(' ')}`.trim()
-                  db.insertCard(fileNode.id, 'file', path.basename(fileNode.path), summary, fileNode.hash, 1.0)
-                } finally {
-                  db.close()
-                }
-              } catch {
-                // Non-fatal SQLite sync error
-              }
-            }
-          } else {
-            const danglingEdges = this.store
-              .getEdges()
-              .filter((e) => e.from === fileNode.id || e.to === fileNode.id)
-              .map((e) => ({ from: e.from, to: e.to, kind: e.kind }))
-            if (danglingEdges.length > 0) {
-              this.store.deleteEdges(danglingEdges)
-              prunedEdges += danglingEdges.length
-            }
-            this.store.deleteNode(fileNode.id)
-            details.push(`Pruned deleted file card and ${danglingEdges.length} edge(s): ${fileNode.path}`)
-          }
+        if (issue.suggestedAction === 'refresh' && fileNode && isFileNode(fileNode)) {
+          this.store.upsertNode({ ...fileNode, hash: '' })
+          refreshedCards++
+          details.push(`Changed since the last update, will be read again: ${fileNode.path}`)
+        } else {
+          const edges = this.store.getEdges().filter((e) => e.from === issue.target || e.to === issue.target)
+          this.store.deleteEdges(edges)
+          this.store.deleteNode(issue.target)
+          prunedEdges += edges.length
+          details.push(`Pruned deleted file card and ${edges.length} edge(s): ${issue.target.replace(/^file:/, '')}`)
         }
       } else if (issue.type === 'disconnected_flow') {
         flaggedForReview.push(issue.target)
@@ -208,6 +180,7 @@ export class GraphRepairService {
       refreshedCards,
       flaggedForReview,
       details,
+      needsUpdate,
     }
   }
 }

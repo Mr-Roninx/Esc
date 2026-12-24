@@ -2,6 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { JsonlStore } from '@esc/dictionary'
 import { requireProject } from '../config'
+import { oneOf } from './options'
 
 export interface ExportOptions {
   format?: 'json' | 'markdown'
@@ -14,7 +15,7 @@ export function cmdExport(options: ExportOptions = {}): void {
   requireProject(projectRoot)
 
   const store = new JsonlStore(projectRoot)
-  const format = options.format ?? 'markdown'
+  const format = oneOf('format', options.format ?? 'markdown', ['json', 'markdown'])
   const nodes = store.getNodes()
   const edges = store.getEdges()
 

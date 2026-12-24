@@ -1,4 +1,5 @@
 import { JsonlStore, IncidentTracker } from '@esc/dictionary'
+import { oneOf } from './options'
 
 export interface IncidentOptions {
   severity?: 'critical' | 'high' | 'medium' | 'low'
@@ -14,6 +15,9 @@ export async function cmdIncident(
   target?: string,
   options: IncidentOptions = {}
 ): Promise<void> {
+  if (options.severity) oneOf('severity', options.severity, ['critical', 'high', 'medium', 'low'])
+  if (options.status) oneOf('status', options.status, ['open', 'mitigated', 'resolved'])
+
   const root = process.cwd()
   const store = new JsonlStore(root)
   const tracker = new IncidentTracker(store, root)
@@ -47,7 +51,7 @@ export async function cmdIncident(
         return
       }
       for (const inc of list) {
-        const badge = inc.severity === 'critical' ? '[CRITICAL]' : inc.severity === 'high' ? '[HIGH]' : '[MED]'
+        const badge = `[${inc.severity.toUpperCase()}]`
         console.log(`${badge} [${inc.status.toUpperCase()}] ${inc.id}: ${inc.title}`)
         if (inc.affectedServices && inc.affectedServices.length > 0) {
           console.log(`       Affected Services: ${inc.affectedServices.join(', ')}`)
@@ -85,6 +89,6 @@ export async function cmdIncident(
       break
     }
     default:
-      console.error(`Unknown incident subcommand: ${subcommand}`)
+      oneOf('incident command', subcommand, ['declare', 'list', 'mitigate', 'resolve'])
   }
 }

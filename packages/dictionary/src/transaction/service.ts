@@ -1,6 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
+import { isAbandoned, lockOwner } from '../core/file-lock'
 import { JsonlStore } from '../store/jsonl'
 import { DB } from '../store/db'
 import { Node } from '../model/node-types'
@@ -109,7 +110,7 @@ export class GraphTransactionService {
       while (Date.now() < deadline) {
         try {
           const fd = fs.openSync(this.commitLockFile, 'wx')
-          fs.writeSync(fd, `${process.pid}:${Date.now()}`)
+          fs.writeSync(fd, lockOwner())
           fs.closeSync(fd)
           lockAcquired = true
           break
@@ -117,7 +118,7 @@ export class GraphTransactionService {
           if (err?.code === 'EEXIST') {
             try {
               const st = fs.statSync(this.commitLockFile)
-              if (Date.now() - st.mtimeMs > 15_000) {
+              if (Date.now() - st.mtimeMs > 15_000 || isAbandoned(this.commitLockFile)) {
                 fs.unlinkSync(this.commitLockFile)
                 continue
               }

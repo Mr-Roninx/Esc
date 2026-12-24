@@ -1,9 +1,10 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { loadConfig, Config } from '../config'
+import { loadConfig, requireProject, Config } from '../config'
 import { DB, SchemaMigrator, JsonlStore } from '@esc/dictionary'
 
 export async function cmdDoctor(): Promise<void> {
+  requireProject(process.cwd())
   const config: Config = loadConfig()
   console.log('Running Esc Doctor Health Checks...')
   let failures = 0

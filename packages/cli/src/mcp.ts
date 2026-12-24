@@ -6,8 +6,10 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
-import { Agent, currentBranch, WORK_HISTORY_KINDS, resourcesOverlap, DB, Graph, GraphSearch, JobManager, Ledger, Packer, Preflight, Source, Confidence, JsonlStore, ViewRenderer, Pipeline, ArchitectureRuleEngine, TestIntelligenceEngine, TaskAwareRetriever, ConcurrencyManager, GraphRepairService, GraphDiffEngine, ArchitectureCorrelationService, SyncOrchestrator, AgentBridge, TaskCoordinator, GraphTransactionService, WorkHistoryService } from '@esc/dictionary'
+import { Agent, currentBranch, WORK_HISTORY_KINDS, resourcesOverlap, DB, Graph, GraphSearch, JobManager, Ledger, Packer, Preflight, Source, Confidence, JsonlStore, ViewRenderer, ALL_VIEWS, Pipeline, ArchitectureRuleEngine, TestIntelligenceEngine, TaskAwareRetriever, ConcurrencyManager, GraphDiffEngine, ArchitectureCorrelationService, SyncOrchestrator, AgentBridge, TaskCoordinator, GraphTransactionService, WorkHistoryService } from '@esc/dictionary'
 import { computeBlastRadius } from './commands/blast'
+import { findNodes, findRoute } from './commands/find-node'
+import { repairMap } from './commands/repair'
 import { loadConfig } from './config'
 import type { KeyRole } from './commands/key'
 import { workspacePath } from './workspace-boundary'
@@ -25,6 +27,7 @@ import {
   renderHandoff,
   resolveAgentId,
   startTask,
+  updateTaskFile,
 } from './memory'
 import {
   commitProjectRevision,
@@ -174,6 +177,11 @@ const titleOf = (item: any): string =>
 
 const summaryOf = (item: any): string =>
   [item.path ?? item.file, item.signature, item.purpose?.text, item.text, item.rationale, item.description].filter(Boolean).join(' ')
+
+/** The outcome of an action, marked as an error when it did not succeed. */
+function outcomeResult(outcome: { success: boolean; message?: string }): CallToolResult {
+  return { ...textResult(outcome), ...(outcome.success ? {} : { isError: true }) }
+}
 
 function errorResult(message: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: message }] }
@@ -503,7 +511,11 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     async ({ from, to }) =>
       withServices(options, (services) => {
         if (to) {
-          const chain = services.graph.findPath(from, to)
+          const store = new JsonlStore(services.projectRoot)
+          const [start, end] = [from, to].map((name) => findNodes(store, name))
+          const chain =
+            (start.length === 1 && end.length === 1 && findRoute(store, start[0].id, end[0].id)) ||
+            services.graph.findPath(from, to)
           if (!chain) return errorResult(`No path found from ${from} to ${to}`)
           return textResult({ success: true, from, to, path: chain })
         }
@@ -595,14 +607,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
           return textResult({ success: true, target, risk, dependents, totalImpactCount: dependents.length })
         }
 
-        return textResult({
-          success: true,
-          target,
-          risk: 'low',
-          dependents: [],
-          totalImpactCount: 0,
-          message: `No active dependents recorded for ${target}`,
-        })
+        return errorResult(`Nothing on the map is called '${target}'`)
       })
   )
 
@@ -839,7 +844,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
       return withServices(options, (services) =>
-        textResult(services.jobManager.completeTask(claimId))
+        outcomeResult(services.jobManager.completeTask(claimId))
       )
     }
   )
@@ -1297,6 +1302,9 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
     },
     async ({ kind, level, format, target }) =>
       withServices(options, (services) => {
+        if (!ALL_VIEWS.includes(kind as (typeof ALL_VIEWS)[number])) {
+          return errorResult(`Unknown view kind '${kind}'. Use one of: ${ALL_VIEWS.join(', ')}`)
+        }
         const store = new JsonlStore(services.projectRoot)
         const renderer = new ViewRenderer(store)
         const result = renderer.render({
@@ -1531,7 +1539,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       const root = resolveContainedRoot(options)
       const manager = new ConcurrencyManager(root)
       const res = manager.acquireLease({ resourcePath, agentId, sessionId, ttlSeconds })
-      return textResult(res)
+      return outcomeResult(res)
     }
   )
 
@@ -1551,7 +1559,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       const root = resolveContainedRoot(options)
       const manager = new ConcurrencyManager(root)
       const released = manager.releaseLease(agentId, resourcePath)
-      return textResult({ success: released, message: released ? 'Lease released' : 'No active lease to release' })
+      return outcomeResult({ success: released, message: released ? 'Lease released' : 'No active lease to release' })
     }
   )
 
@@ -1569,8 +1577,7 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       const blocked = writeGuard(options)
       if (blocked) return errorResult(blocked)
       const root = resolveContainedRoot(options)
-      const service = new GraphRepairService(root)
-      const report = service.repair({ dryRun, auto })
+      const report = await repairMap(root, { dryRun, auto })
       return textResult({ success: true, report })
     }
   )
@@ -1761,13 +1768,20 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
       const root = resolveContainedRoot(options)
       const tx = new GraphTransactionService(root)
       const coordinator = new TaskCoordinator({ projectRoot: root, transactionService: tx })
-      const task = await coordinator.submitTask(
-        taskId,
-        touchedFiles,
-        evidenceRefs ?? [],
-        { id: agentId ?? 'agent:user', principalType: 'agent' },
-        operationId
-      )
+      const actor = { id: agentId ?? 'agent:user', principalType: 'agent' as const }
+      // A task opened with esc_task_start has its own file, and is not known here yet
+      const open = listOpenTasks(root).find((entry) => entry.task.id === taskId)
+      if (open && !coordinator.getTask(taskId)) {
+        await coordinator.createTask(open.task.request, actor, `${operationId}:create`, taskId)
+        await coordinator.startTask(taskId, actor, `${operationId}:start`)
+      }
+      const task = await coordinator.submitTask(taskId, touchedFiles, evidenceRefs ?? [], actor, operationId)
+      if (open) {
+        updateTaskFile(open.file, (current) => {
+          current.touchedFiles = [...new Set([...(current.touchedFiles ?? []), ...touchedFiles])]
+          current.touched = current.touchedFiles
+        })
+      }
       return textResult({ success: true, task })
     }
   )

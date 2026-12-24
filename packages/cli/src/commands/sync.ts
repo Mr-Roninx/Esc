@@ -27,6 +27,8 @@ interface SyncOptions {
   yes?: boolean
   subcommand?: string
   format?: string
+  /** Read every file again, not only the ones that changed. */
+  readAll?: boolean
 }
 
 function deterministicCoords(nodeId: string): { x: number; y: number } {
@@ -458,6 +460,7 @@ export async function cmdSync(options: SyncOptions = {}): Promise<void> {
     const preStore = new JsonlStore(projectRoot)
     const needsCanonicalSync =
       hasChanges ||
+      options.readAll ||
       !isMapCurrent(projectRoot) ||
       (preStore.getStats().filesIndexed === 0 && result.all.length > 0) ||
       (!fs.existsSync(path.join(projectRoot, '.esc', 'HEAD')) && result.all.length > 0)
@@ -467,6 +470,7 @@ export async function cmdSync(options: SyncOptions = {}): Promise<void> {
       const pipeline = new Pipeline({
         projectRoot,
         fullScan: false,
+        readAll: options.readAll,
         noLlm: Boolean(options['no-llm'] ?? config.noLlm),
         skipRevisionAppend: true,
       })

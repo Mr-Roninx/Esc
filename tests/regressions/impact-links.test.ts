@@ -120,6 +120,32 @@ export const { saveKeys } = library`,
     expect(affected('symbol:src/keys.ts#Keys')).toEqual(['1 symbol:src/type.ts#Uses'])
   })
 
+  it('follows pages that are loaded when they are opened', async () => {
+    await sync({
+      'src/pages/Stock.tsx': 'export default function Stock() { return <div /> }',
+      'src/App.tsx': `import React from 'react'
+const Stock = React.lazy(() => import('./pages/Stock'))
+export function App() { return <Stock /> }`,
+    })
+    expect(affected('symbol:src/pages/Stock.tsx#Stock').some((id) => id.startsWith('1 ') && id.includes('src/App.tsx'))).toBe(true)
+    const shown = new JsonlStore(root).getEdges('renders').map((edge) => `${edge.from} -> ${edge.to}`)
+    expect(shown).toContain('component:src/App.tsx#App -> component:src/pages/Stock.tsx#Stock')
+  })
+
+  it('does not mix up private helpers that share a name', async () => {
+    const file = (other: string) =>
+      `import { ${other} } from './${other}'\nexport function NAME() { const inner = () => 1; return inner() + ${other}() }`
+    await sync({
+      'src/one.ts': file('two').replace('NAME', 'one'),
+      'src/two.ts': file('one').replace('NAME', 'two'),
+    })
+    const calls = new JsonlStore(root).getEdges('calls').filter((edge) => edge.to.endsWith('#inner'))
+    expect(calls.map((edge) => [edge.from, edge.to].map((id) => id.replace(/^\w+:/, '').split('#')[0]))).toEqual([
+      ['src/one.ts', 'src/one.ts'],
+      ['src/two.ts', 'src/two.ts'],
+    ])
+  })
+
   it('tells an exported function from a method with the same name, and from the methods of Node itself', async () => {
     await sync({
       'src/box.ts': 'export class Box { meta() { return 1 } update() { return 2 } }',
@@ -194,5 +220,59 @@ describe('keeping links current', () => {
     fs.rmSync(path.join(root, '.esc', 'cache', 'usages.json'))
     await cmdSync({ 'no-llm': true })
     expect(affected('symbol:src/a.ts#a')).toEqual(['1 symbol:src/b.ts#b'])
+  })
+
+  /** Everything a file's components show or call. */
+  const links = (kind: 'renders' | 'invokes') =>
+    new JsonlStore(root)
+      .getEdges(kind)
+      .filter((edge) => edge.from.startsWith('component:src/Page.tsx'))
+      .map((edge) => edge.to)
+      .sort()
+  const badge = (name = 'Badge') => `export function ${name}() { return <span /> }`
+  const server = (route: string, method = 'get') =>
+    `import express from 'express'\nconst app = express()\napp.${method}('${route}', (req, res) => res.json([]))\n`
+  const caller = "export function Page() { fetch('/api/jobs'); return <div /> }"
+
+  it('finds a component again when it moves behind an index file', async () => {
+    await sync({
+      'src/ui/a.tsx': badge(),
+      'src/ui/index.ts': "export * from './a'",
+      'src/Page.tsx': "import { Badge } from './ui'\nexport function Page() { return <Badge /> }",
+    })
+    expect(links('renders')).toEqual(['component:src/ui/a.tsx#Badge'])
+    fs.rmSync(path.join(root, 'src/ui/a.tsx'))
+    await sync({ 'src/ui/b.tsx': badge(), 'src/ui/index.ts': "export * from './b'" })
+    expect(links('renders')).toEqual(['component:src/ui/b.tsx#Badge'])
+  })
+
+  it('does not take a component from a package for one of the project', async () => {
+    await sync({
+      'src/Badge.tsx': badge(),
+      'src/Page.tsx': "import { Badge } from 'lucide-react'\nexport function Page() { return <Badge /> }",
+    })
+    expect(links('renders')).toEqual(['component:Badge'])
+  })
+
+  it('keeps the right component when another gets the same name', async () => {
+    await sync({
+      'src/Badge.tsx': badge(),
+      'src/ui.ts': "export { Badge } from './Badge'",
+      'src/Page.tsx': "import { Badge } from './ui'\nexport function Page() { return <Badge /> }",
+    })
+    await sync({ 'src/other/Badge.tsx': badge() })
+    expect(links('renders')).toEqual(['component:src/Badge.tsx#Badge'])
+  })
+
+  it('lets go of a route that was renamed, and finds it again when it returns', async () => {
+    await sync({ 'src/server.ts': server('/api/jobs'), 'src/Page.tsx': caller })
+    expect(links('invokes')).toEqual(['route:GET:/api/jobs'])
+    await sync({ 'src/server.ts': server('/api/other') })
+    expect(links('invokes')).toEqual(['route:ANY:/api/jobs'])
+    expect(new JsonlStore(root).getNode('route:GET:/api/jobs')).toBeUndefined()
+    await sync({ 'src/server.ts': server('/api/jobs', 'post') })
+    expect(links('invokes')).toEqual(['route:POST:/api/jobs'])
+    await sync({ 'src/more.ts': server('/api/jobs') })
+    expect(links('invokes')).toEqual(['route:GET:/api/jobs', 'route:POST:/api/jobs'])
   })
 })

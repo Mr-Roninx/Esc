@@ -285,10 +285,8 @@ export async function cmdBlast(target: string): Promise<void> {
   const result = computeBlastRadius(target, db)
 
   if (!result) {
-    console.log(`No symbol or node matching "${target}" found in 3D Knowledge Graph.`)
-    console.log(`Run 'esc sync' first to ensure all symbols are indexed.`)
     db.close()
-    return
+    throw new Error(`Nothing on the map is called "${target}".`)
   }
 
   const { rootNode, impactedFrontend, impactedApi, impactedBackend, totalImpactCount, directCount, contains, mermaid } = result

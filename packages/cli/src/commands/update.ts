@@ -1,10 +1,9 @@
-import { Pipeline } from '@esc/dictionary'
 import { loadConfig, requireProject } from '../config'
 import { workspacePath } from '../workspace-boundary'
 import {
-  commitProjectRevision,
   recordOpenTaskTouchedFiles,
   resolveUpdateTargets,
+  updateMap,
 } from './revision-helper'
 
 interface UpdateOptions {
@@ -31,33 +30,12 @@ export async function cmdUpdate(options: UpdateOptions = {}): Promise<void> {
     console.log(`[esc update] Updating ${validatedPaths.length} path(s)...`)
   }
 
-  const pipeline = new Pipeline({
-    projectRoot,
-    fullScan: false,
-    noLlm,
-    scope,
-    targetFiles,
-    skipRevisionAppend: true,
-  })
-  let result
-  try {
-    result = await pipeline.run()
-  } finally {
-    pipeline.close()
-  }
-
-  const commit = await commitProjectRevision(
-    projectRoot,
-    agentId ? `esc:agent:${agentId}` : 'esc:cli:update',
-    agentId ? 'agent' : 'cli',
-    result.revisionId,
-    scope ?? 'main',
-  )
+  const result = await updateMap(projectRoot, { noLlm, agentId, scope, targetFiles })
   if (!recordOpenTaskTouchedFiles(projectRoot, validatedPaths, agentId)) {
     console.error('[esc update] Several tasks are open. Add --agent <id> to record these files on yours.')
   }
 
-  console.log(`[esc update] Revision: rev-${commit.revision}`)
+  console.log(`[esc update] Revision: rev-${result.revision}`)
   console.log(
     `[esc update] Files: ${result.stats.filesIndexed}, symbols: ${result.stats.symbolsExtracted}, routes: ${result.stats.routesFound}, edges: ${result.stats.edgesCreated}`,
   )

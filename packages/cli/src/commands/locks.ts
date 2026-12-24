@@ -10,11 +10,8 @@ export async function cmdLocks(subcommand: string = 'list', target?: string): Pr
     }
     const agentId = process.env.ESC_AGENT_ID ?? 'default-agent'
     const released = manager.releaseLease(agentId, target)
-    if (released) {
-      console.log(`[RELEASED] Lock on "${target}" released by agent "${agentId}".`)
-    } else {
-      console.log(`[NOT FOUND] No active lock on "${target}" owned by agent "${agentId}".`)
-    }
+    if (!released) throw new Error(`Agent "${agentId}" has no lock on "${target}".`)
+    console.log(`[RELEASED] Lock on "${target}" released by agent "${agentId}".`)
     return
   }
 

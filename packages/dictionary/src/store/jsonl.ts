@@ -73,6 +73,7 @@ export class JsonlStore {
   private readonly graphDir: string
   private readonly revisionsPath: string
   private readonly changesPath: string
+  private readonly damaged = new Set<string>()
   private readonly fileCache = new Map<string, { version: string; records: unknown[] }>()
 
   constructor(root: string) {
@@ -163,7 +164,8 @@ export class JsonlStore {
       try {
         results.push(JSON.parse(line) as T)
       } catch {
-        // Skip corrupted or truncated partial lines gracefully
+        // The rest of the file is still good. Reading the code again brings back what was lost
+        this.damaged.add(filePath)
       }
     }
     this.fileCache.set(filePath, { version, records: results })
@@ -194,6 +196,25 @@ export class JsonlStore {
         } catch {}
       }
     }
+  }
+
+  /** True when part of the map could not be read. */
+  isDamaged(): boolean {
+    this.getNodes()
+    this.getEdges()
+    return this.damaged.size > 0
+  }
+
+  /** Leaves out the lines that cannot be read, so they are not found again on the next run. */
+  dropDamagedLines(): void {
+    if (!this.isDamaged()) return
+    this.withWriteLock(() => {
+      for (const filePath of this.damaged) {
+        this.fileCache.delete(filePath)
+        this.writeJsonl(filePath, this.readJsonl(filePath))
+      }
+      this.damaged.clear()
+    })
   }
 
   private appendJsonl<T>(filePath: string, record: T): void {

@@ -1,7 +1,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
-import { GraphTransactionService, JsonlStore } from '@esc/dictionary'
+import { EscError, GraphTransactionService, JsonlStore, Pipeline, type PipelineResult } from '@esc/dictionary'
 import { listOpenTasks, pickOpenTask, resolveAgentId, updateTaskFile } from '../memory'
 
 export interface PublishRevisionResult {
@@ -19,23 +19,62 @@ export async function commitProjectRevision(
   sourceCommit?: string,
   scope: string = 'main'
 ): Promise<PublishRevisionResult> {
-  const store = new JsonlStore(projectRoot)
-  const tx = new GraphTransactionService(projectRoot, store)
-  const currentRev = await tx.recoverInterruptedCommit()
   const opId = `${actorId.replace(/[^a-zA-Z0-9_-]/g, '_')}:${Date.now()}:${crypto.randomBytes(2).toString('hex')}`
-  const commit = await tx.commit({
-    expectedRevision: currentRev,
-    operationId: opId,
-    actor: { id: actorId, principalType },
-    delta: {
-      upsertNodes: store.getNodes(),
-      upsertEdges: store.getEdges(),
-    },
-    alreadyStored: true,
-    sourceCommit,
-    scope,
-  })
+  const commitOnce = async () => {
+    const store = new JsonlStore(projectRoot)
+    const tx = new GraphTransactionService(projectRoot, store)
+    return tx.commit({
+      expectedRevision: await tx.recoverInterruptedCommit(),
+      operationId: opId,
+      actor: { id: actorId, principalType },
+      delta: {
+        upsertNodes: store.getNodes(),
+        upsertEdges: store.getEdges(),
+      },
+      alreadyStored: true,
+      sourceCommit,
+      scope,
+    })
+  }
+  // The map is saved already. When another update recorded a revision first, this one comes after it
+  let commit: Awaited<ReturnType<typeof commitOnce>> | undefined
+  for (let attempt = 1; !commit; attempt++) {
+    try {
+      commit = await commitOnce()
+    } catch (err) {
+      if (!(err instanceof EscError) || err.code !== 'REVISION_CONFLICT' || attempt === 10) throw err
+    }
+  }
   return { revision: commit.revision, manifestPath: commit.manifestPath }
+}
+
+export interface UpdateMapOptions {
+  noLlm?: boolean
+  agentId?: string
+  scope?: string
+  targetFiles?: string[]
+}
+
+/** Reads what changed since the last update into the map and saves it as a new revision. */
+export async function updateMap(
+  projectRoot: string,
+  { noLlm, agentId, scope, targetFiles }: UpdateMapOptions = {}
+): Promise<PipelineResult & { revision: number }> {
+  const pipeline = new Pipeline({ projectRoot, fullScan: false, noLlm, scope, targetFiles, skipRevisionAppend: true })
+  let result: PipelineResult
+  try {
+    result = await pipeline.run()
+  } finally {
+    pipeline.close()
+  }
+  const { revision } = await commitProjectRevision(
+    projectRoot,
+    agentId ? `esc:agent:${agentId}` : 'esc:cli:update',
+    agentId ? 'agent' : 'cli',
+    result.revisionId,
+    scope ?? 'main'
+  )
+  return { ...result, revision }
 }
 
 /**

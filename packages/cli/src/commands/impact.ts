@@ -1,5 +1,6 @@
 import { JsonlStore, CrossStackImpactAnalyzer, ImpactClass } from '@esc/dictionary'
 import { requireProject } from '../config'
+import { findNode } from './find-node'
 
 export interface ImpactOptions {
   class?: ImpactClass
@@ -13,30 +14,7 @@ export function cmdImpact(target: string, options: ImpactOptions = {}): void {
   requireProject(projectRoot)
 
   const store = new JsonlStore(projectRoot)
-  let normalizedTarget = target
-  let node = store.getNode(normalizedTarget)
-
-  if (!node && !target.includes(':')) {
-    // Try file: or symbol: prefixes
-    if (store.getNode(`file:${target}`)) {
-      normalizedTarget = `file:${target}`
-      node = store.getNode(normalizedTarget)
-    } else if (store.getNode(`symbol:${target}`)) {
-      normalizedTarget = `symbol:${target}`
-      node = store.getNode(normalizedTarget)
-    } else if (store.getNode(`table:${target}`)) {
-      normalizedTarget = `table:${target}`
-      node = store.getNode(normalizedTarget)
-    } else if (store.getNode(`endpoint:${target}`)) {
-      normalizedTarget = `endpoint:${target}`
-      node = store.getNode(normalizedTarget)
-    }
-  }
-
-  if (!node) {
-    console.error(`No node found for: ${target}`)
-    process.exit(1)
-  }
+  const normalizedTarget = findNode(store, target).id
 
   const analyzer = new CrossStackImpactAnalyzer(store)
   const report = analyzer.analyze(normalizedTarget, {

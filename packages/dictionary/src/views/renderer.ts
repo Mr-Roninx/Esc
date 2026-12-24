@@ -1,6 +1,6 @@
 import { JsonlStore } from '../store/jsonl'
 import { ViewContext, ViewResult, DetailLevel } from './types'
-import { isFlowNode, isUsecaseNode, isFileNode, isRouteNode, isSymbolNode, ModuleNode, DatastoreNode, ExternalNode, ConfigNode, OwnerNode } from '../model/node-types'
+import { isFlowNode, isUsecaseNode, isFileNode, isRouteNode, isSymbolNode, ModuleNode, DatastoreNode, TableNode, ExternalNode, ConfigNode, OwnerNode } from '../model/node-types'
 
 export class ViewRenderer {
   private readonly store: JsonlStore
@@ -247,8 +247,17 @@ export class ViewRenderer {
     }
   }
 
+  /** The folders that hold files, with what is known about them. */
+  private folders(): Array<Pick<ModuleNode, 'id' | 'path' | 'source'> & { purpose?: unknown }> {
+    const known = this.store.getNodes<ModuleNode>('module')
+    const ids = new Set(known.map((module) => module.id))
+    const found = new Set(this.store.getNodes('file').filter(isFileNode).map((file) => pathDir(file.path)))
+    const others = [...found].filter((id) => !ids.has(id)).sort()
+    return [...known, ...others.map((id) => ({ id, path: id.slice('module:'.length), source: 'parsed' as const }))]
+  }
+
   private renderStructure(context: ViewContext, result: ViewResult): void {
-    const modules = this.store.getNodes<ModuleNode>('module')
+    const modules = this.folders()
     const files = this.store.getNodes('file')
     const symbols = this.store.getNodes('symbol')
     const detail = context.detailLevel
@@ -260,8 +269,15 @@ export class ViewRenderer {
         kind: 'module',
         source: module.source,
         verified: true,
-        metadata: { purpose: (module as any).purpose },
+        metadata: { purpose: module.purpose },
       })
+    }
+
+    const parents = modules
+      .filter((module) => module.path !== '.')
+      .map((module) => ({ module, parent: modules.find((other) => other.id === pathDir(module.path)) }))
+    for (const { module, parent } of parents) {
+      if (parent) result.edges.push({ from: parent.id, to: module.id, kind: 'part_of', label: 'contains' })
     }
 
     if (detail >= 1) {
@@ -384,30 +400,11 @@ export class ViewRenderer {
   }
 
   private renderDependencyMatrix(context: ViewContext, result: ViewResult): void {
-    const modules = this.store.getNodes<ModuleNode>('module')
-    const edges = this.store.getEdges('imports')
-
-    const moduleSet = new Set(modules.map((m) => m.id))
-    const matrix: Record<string, Record<string, boolean>> = {}
-
-    for (const m of modules) {
-      matrix[m.id] = {}
-      for (const n of modules) {
-        matrix[m.id][n.id] = false
-      }
-    }
-
-    for (const edge of edges) {
-      if (moduleSet.has(edge.from) && moduleSet.has(edge.to)) {
-        matrix[edge.from][edge.to] = true
-      } else if (edge.from.startsWith('file:') && edge.to.startsWith('file:')) {
-        const fromMod = pathDir(edge.from.replace(/^file:/, ''))
-        const toMod = pathDir(edge.to.replace(/^file:/, ''))
-        if (moduleSet.has(fromMod) && moduleSet.has(toMod) && fromMod !== toMod) {
-          matrix[fromMod][toMod] = true
-        }
-      }
-    }
+    const modules = this.folders()
+    const matrix: Record<string, Record<string, boolean>> = Object.fromEntries(
+      modules.map((m) => [m.id, Object.fromEntries(modules.map((n) => [n.id, false]))])
+    )
+    const folderOf = (id: string) => (id.startsWith('file:') ? pathDir(id.slice('file:'.length)) : id)
 
     result.elements.push({
       id: 'dependency-matrix',
@@ -417,6 +414,17 @@ export class ViewRenderer {
       verified: true,
       metadata: { matrix },
     })
+    for (const m of modules) {
+      result.elements.push({ id: m.id, label: m.path, kind: 'module', source: m.source, verified: true })
+    }
+    for (const edge of this.store.getEdges('imports')) {
+      const from = folderOf(edge.from)
+      const to = folderOf(edge.to)
+      if (from === to || matrix[from]?.[to] !== false) continue
+      matrix[from][to] = true
+      result.edges.push({ from, to, kind: 'imports', label: 'uses' })
+    }
+
   }
 
   private renderSequence(context: ViewContext, result: ViewResult): void {
@@ -550,6 +558,20 @@ export class ViewRenderer {
           schema: ds.schemaReference,
           detail: detail >= 2 ? 'full' : 'summary',
         },
+      })
+    }
+
+    // Tables read from SQL files. Prisma models are on the map both ways, so those are already listed
+    const listed = new Set(datastores.map((ds) => ds.name))
+    for (const table of this.store.getNodes<TableNode>('table')) {
+      if (listed.has(table.name)) continue
+      result.elements.push({
+        id: table.id,
+        label: table.name,
+        kind: 'table',
+        source: table.source,
+        verified: true,
+        metadata: { kind: 'table', columns: table.columns ?? [] },
       })
     }
   }

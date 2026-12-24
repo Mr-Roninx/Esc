@@ -1,5 +1,6 @@
 
 import * as path from 'path'
+import { ErrorTaxonomy } from '../core/errorTaxonomy'
 import { JsonlStore } from '../store/jsonl'
 
 export interface GraphDiffResult {
@@ -25,6 +26,11 @@ export class GraphDiffEngine {
 
   public diff(fromRev?: string, toRev?: string): GraphDiffResult {
     const revisions = this.store.getRevisions()
+    for (const id of [fromRev, toRev]) {
+      if (id && !['HEAD', 'rev-0'].includes(id) && !revisions.some((revision) => revision.id === id)) {
+        throw ErrorTaxonomy.user(`There is no version "${id}". The newest is ${revisions.at(-1)?.id ?? 'rev-0'}.`)
+      }
+    }
     const from = fromRev ?? (revisions.length > 1 ? revisions[revisions.length - 2].id : revisions[0]?.id ?? 'rev-0')
     const to = toRev ?? (revisions.length > 0 ? revisions[revisions.length - 1].id : 'HEAD')
 

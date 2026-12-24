@@ -22,6 +22,6 @@ export async function cmdRebuild(): Promise<void> {
   }
 
   // Run full sync to recreate all derived knowledge
-  await cmdSync()
+  await cmdSync({ readAll: true })
   console.log('[esc rebuild] Rebuild complete.')
 }

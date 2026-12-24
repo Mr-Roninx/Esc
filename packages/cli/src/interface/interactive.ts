@@ -142,17 +142,26 @@ export async function startInteractiveShell(
       resolve()
     }
 
-    rl.prompt()
+    // Commands piped in arrive all at once, and the input can end before they have run
+    let closed = false
+    let leaving = false
+    let queue = Promise.resolve()
+    const prompt = () => {
+      if (!closed) rl.prompt()
+    }
+    prompt()
 
-    rl.on('line', async (line) => {
+    const run = async (line: string) => {
+      if (leaving) return
       const trimmed = line.trim()
       if (!trimmed) {
-        rl.prompt()
+        prompt()
         return
       }
 
       if (trimmed === 'exit' || trimmed === 'quit') {
         console.log(`\n${c.dim('Exiting Esc interactive shell. Goodbye!')}\n`)
+        leaving = true
         rl.close()
         return
       }
@@ -162,13 +171,13 @@ export async function startInteractiveShell(
           console.clear()
         }
         console.log(banner('1.3.0', projectId))
-        rl.prompt()
+        prompt()
         return
       }
 
       if (trimmed === 'help' || trimmed === '?') {
         console.log(dispatcher.renderHelp())
-        rl.prompt()
+        prompt()
         return
       }
 
@@ -180,7 +189,7 @@ export async function startInteractiveShell(
           console.error(`${badge('fail')} Overview error: ${(err as Error).message}`)
         }
         console.log('')
-        rl.prompt()
+        prompt()
         return
       }
 
@@ -192,11 +201,16 @@ export async function startInteractiveShell(
       }
 
       console.log('')
-      rl.prompt()
+      prompt()
+    }
+
+    rl.on('line', (line) => {
+      queue = queue.then(() => run(line))
     })
 
     rl.on('close', () => {
-      finish()
+      closed = true
+      void queue.then(finish)
     })
   })
 }

@@ -1,5 +1,6 @@
-import { loadConfig } from '../config'
-import { DB, Graph } from '@esc/dictionary'
+import { loadConfig, requireProject } from '../config'
+import { DB, Graph, JsonlStore } from '@esc/dictionary'
+import { findNode, findRoute } from './find-node'
 
 export async function cmdFlow(target?: string): Promise<void> {
   const config = loadConfig()
@@ -24,8 +25,7 @@ export async function cmdFlow(target?: string): Promise<void> {
 
     const flow = db.getFlow(target)
     if (!flow) {
-      console.error(`Flow "${target}" not found in database. Run \`esc flow\` to list all flows.`)
-      return
+      throw new Error(`No flow is called "${target}". Run \`esc flow\` to list them.`)
     }
 
     console.log(`=== Logic Flowchart: ${flow.name}() ===`)
@@ -51,7 +51,19 @@ export async function cmdFlow(target?: string): Promise<void> {
 
 export async function cmdTrace(target: string): Promise<void> {
   if (!target) {
-    console.error('Usage: esc trace "<element or symbol>"')
+    throw new Error('Usage: esc trace "<element or symbol>" or esc trace "<from> -> <to>"')
+  }
+
+  const [from, to] = target.split('->').map((part) => part.trim())
+  if (to) {
+    requireProject(process.cwd())
+    const store = new JsonlStore(process.cwd())
+    const start = findNode(store, from).id
+    const end = findNode(store, to).id
+    const route = findRoute(store, start, end)
+    if (!route) throw new Error(`${start} does not lead to ${end}.`)
+    console.log(`=== Path: ${start} -> ${end} ===`)
+    console.log(route.map((id) => `  ${id}`).join('\n          ↓\n'))
     return
   }
 
@@ -90,8 +102,7 @@ export async function cmdTrace(target: string): Promise<void> {
     const chain = graph.traceEndToEnd(target)
 
     if (chain.length === 0) {
-      console.log(`No connected path found starting at: "${target}"`)
-      console.log('Indexed nodes sample:', nodes.slice(0, 5).map((n: any) => n.label).join(', '))
+      throw new Error(`Nothing on the map is called "${target}".`)
     } else {
       for (let i = 0; i < chain.length; i++) {
         const item = chain[i]

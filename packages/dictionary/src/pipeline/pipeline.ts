@@ -18,18 +18,23 @@ import { JsonlStore } from '../store/jsonl'
 import { DB } from '../store/db'
 import { FileNode, SymbolNode, RouteNode, DatastoreNode, ConfigNode, FlowNode, isFileNode } from '../model/node-types'
 
+import type { Edge } from '../model/edge-types'
 import { AdapterRegistry } from '../adapters/registry'
 import { FileDescriptor } from '../adapters/types'
 import { ArchitectureRuleEngine } from '../rules/engine'
 import { SavedByFile } from '../core/file-cache'
+import { startUpdate, unfinishedUpdates } from '../core/unfinished'
 import { Projection } from '../store/projection'
 import { codeSymbols } from '../link/code'
-import { hasCurrentUsageLinks, UsageLinker } from '../link/usage-linker'
+import { hasCurrentUsageLinks, isUsageEdge, UsageLinker } from '../link/usage-linker'
+import { USAGE_FILE } from '../link/usages'
 import { fileWords } from '../retrieval/words'
 
 export interface PipelineOptions {
   projectRoot: string
   fullScan?: boolean
+  /** Read every file again, not only the ones that changed. */
+  readAll?: boolean
   noLlm?: boolean
   concurrency?: number
   scope?: string
@@ -61,11 +66,17 @@ interface FoundInFile {
   auth: AuthSignal[]
   ui: UIComponentInfo[]
 }
-const foundInFiles = (root: string) => new SavedByFile<FoundInFile>(root, 'screens', 2)
+const foundInFiles = (root: string) => new SavedByFile<FoundInFile>(root, 'screens', 4)
 
-/** False when the project was last mapped by an older version, so it needs one more sync. */
+/** False when the map is from an older version, incomplete or damaged, so it needs one more sync. */
 export function isMapCurrent(root: string): boolean {
-  return hasCurrentUsageLinks(root) && fileWords(root).load() !== null && foundInFiles(root).load() !== null
+  return (
+    hasCurrentUsageLinks(root) &&
+    fileWords(root).load() !== null &&
+    foundInFiles(root).load() !== null &&
+    unfinishedUpdates(root).length === 0 &&
+    !new JsonlStore(root).isDamaged()
+  )
 }
 
 export class Pipeline {
@@ -85,6 +96,7 @@ export class Pipeline {
   private preRunEdgeKeys = new Set<string>()
   private extractedFlowDetails = new Map<string, { file: string; line: number; steps: any[] }>()
   private foundInFile = new Map<string, FoundInFile>()
+  private readAll = false
 
   constructor(options: PipelineOptions) {
     this.root = path.resolve(options.projectRoot)
@@ -98,6 +110,7 @@ export class Pipeline {
     this.options = {
       projectRoot: this.root,
       fullScan: options.fullScan ?? false,
+      readAll: options.readAll ?? false,
       noLlm: options.noLlm ?? false,
       concurrency: options.concurrency ?? 4,
       scope: options.scope,
@@ -108,6 +121,12 @@ export class Pipeline {
   }
 
   async run(): Promise<PipelineResult> {
+    // An update that stopped halfway may have saved a file as read without reading it
+    const unfinished = unfinishedUpdates(this.root)
+    this.readAll = Boolean(this.options.readAll) || unfinished.length > 0 || this.store.isDamaged()
+    const finish = startUpdate(this.root, unfinished)
+    this.store.dropDamagedLines()
+
     const stages: StageResult[] = []
     this.changedNodeIds.clear()
     this.changedEdgeRecords.clear()
@@ -132,6 +151,7 @@ export class Pipeline {
 
     const stats = this.store.getStats()
     const revisionId = this.store.getRevisions().at(-1)?.id ?? 'rev-0'
+    finish()
 
     return {
       revisionId,
@@ -329,8 +349,8 @@ export class Pipeline {
 
   private async stageParse(scanResult: ScanResult): Promise<StageResult> {
     this.indexedFilePaths = new Set(this.store.getNodes<FileNode>('file').map((file) => file.path.replace(/\\/g, '/')))
-    const saved = foundInFiles(this.root).load()
-    // Mapped by an older version, or the cache was deleted: read every file once
+    const saved = this.readAll ? null : foundInFiles(this.root).load()
+    // Mapped by an older version, incomplete, or the cache was deleted: read every file once
     const toProcess = saved
       ? [...scanResult.added, ...scanResult.modified]
       : this.store.getNodes('file').filter(isFileNode).map((file) => file.path)
@@ -812,39 +832,20 @@ export class Pipeline {
     const allNodes = this.store.getNodes()
     const allEdges = this.store.getEdges()
 
-    // 1. Build route, symbol, component, and datastore lookup tables
+    // 1. Build route and datastore lookup tables
     const routeIdsBySig = new Map<string, string[]>()
-    const symbolIdByFileAndName = new Map<string, Map<string, string>>()
-    const symbolIdsByName = new Map<string, string[]>()
-    const componentIdByFileAndName = new Map<string, Map<string, string>>()
-    const componentIdsByName = new Map<string, string[]>()
     const datastoreByLowerName = new Map<string, string>()
+
+    // A route that is only called, and no longer in any file, is gone
+    const presentRoutes = new Set(allEdges.filter((edge) => edge.kind !== 'invokes').map((edge) => edge.to))
 
     for (const n of allNodes) {
       if (n.kind === 'route') {
+        if (n.source !== 'declared' && !presentRoutes.has(n.id)) continue
         const sig = this.normalizeRouteSignature((n as any).path || '/')
         const list = routeIdsBySig.get(sig) ?? []
         list.push(n.id)
         routeIdsBySig.set(sig, list)
-      } else if (n.kind === 'symbol') {
-        const sym = n as SymbolNode
-        if (!symbolIdByFileAndName.has(sym.file)) symbolIdByFileAndName.set(sym.file, new Map())
-        symbolIdByFileAndName.get(sym.file)!.set(sym.name, sym.id)
-        const list = symbolIdsByName.get(sym.name) ?? []
-        list.push(sym.id)
-        symbolIdsByName.set(sym.name, list)
-      } else if (n.kind === 'component') {
-        const compFile = String((n as any).file || '')
-        const compName = String((n as any).name || '')
-        if (compFile && compName) {
-          if (!componentIdByFileAndName.has(compFile)) componentIdByFileAndName.set(compFile, new Map())
-          componentIdByFileAndName.get(compFile)!.set(compName, n.id)
-        }
-        if (compName) {
-          const list = componentIdsByName.get(compName) ?? []
-          list.push(n.id)
-          componentIdsByName.set(compName, list)
-        }
       } else if (n.kind === 'datastore' || n.kind === 'table') {
         const name = String((n as any).name || '').toLowerCase()
         if (name && !datastoreByLowerName.has(name)) {
@@ -926,63 +927,18 @@ export class Pipeline {
       }
     }
 
-    let resolvedCount = 0
+    let resolvedCount = this.relink('invokes', 'route:', (written) => {
+      const rest = written.slice('route:'.length)
+      const colonIdx = rest.indexOf(':')
+      const reqMethod = colonIdx > 0 ? rest.slice(0, colonIdx) : 'ANY'
+      const rawPath = colonIdx > 0 ? rest.slice(colonIdx + 1) : rest
+      const matches = routeIdsBySig.get(this.normalizeRouteSignature(rawPath)) ?? []
+      return reqMethod === 'ANY' ? matches : matches.filter((id) => id.startsWith(`route:${reqMethod}:`))
+    })
     for (const edge of allEdges) {
       if (edge.resolved) continue
 
-      // A) Resolve placeholder route:<METHOD>:/api/... edges from FrontendAdapter
-      if (edge.kind === 'invokes' && edge.to.startsWith('route:')) {
-        const rest = edge.to.slice('route:'.length)
-        const colonIdx = rest.indexOf(':')
-        const reqMethod = colonIdx > 0 ? rest.slice(0, colonIdx) : 'ANY'
-        const rawPath = colonIdx > 0 ? rest.slice(colonIdx + 1) : rest
-        const sig = this.normalizeRouteSignature(rawPath)
-        const allMatches = routeIdsBySig.get(sig) ?? []
-        const matches =
-          reqMethod === 'ANY'
-            ? allMatches
-            : allMatches.filter((id) => id.startsWith(`route:${reqMethod}:`))
-        if (matches.length > 0 && (reqMethod === 'ANY' || !matches.includes(edge.to))) {
-          edgesToDelete.push({ from: edge.from, to: edge.to, kind: edge.kind })
-          for (const routeId of matches) {
-            edgesToUpsert.push({ ...edge, to: routeId, resolved: true })
-          }
-          resolvedCount++
-        } else if (matches.length === 1 && matches[0] === edge.to) {
-          edgesToUpsert.push({ ...edge, resolved: true })
-          resolvedCount++
-        }
-        continue
-      }
-
-      // B) Resolve placeholder component:<Name> edges from FrontendAdapter
-      if (edge.kind === 'renders' && edge.to.startsWith('component:') && !edge.to.includes('#')) {
-        const compName = edge.to.slice('component:'.length)
-        const fromFile = edge.from.startsWith('component:')
-          ? edge.from.slice('component:'.length).split('#')[0]
-          : edge.from.replace(/^file:/, '')
-        const importedFiles = importsByFile.get(fromFile) ?? []
-        let targetComp: string | undefined
-        for (const impFile of importedFiles) {
-          const hit = componentIdByFileAndName.get(impFile)?.get(compName)
-          if (hit) {
-            targetComp = hit
-            break
-          }
-        }
-        if (!targetComp) {
-          const globalHits = componentIdsByName.get(compName) ?? []
-          if (globalHits.length === 1) targetComp = globalHits[0]
-        }
-        if (targetComp) {
-          edgesToDelete.push({ from: edge.from, to: edge.to, kind: edge.kind })
-          edgesToUpsert.push({ ...edge, to: targetComp, resolved: true })
-          resolvedCount++
-        }
-        continue
-      }
-
-      // B2) Resolve placeholder table:<EntityName> reads edges (Spring Data JPA / Room DAO -> @Table name)
+      // Resolve placeholder table:<EntityName> reads edges (Spring Data JPA / Room DAO -> @Table name)
       if (edge.kind === 'reads' && edge.to.startsWith('table:')) {
         const targetKey = edge.to.slice('table:'.length).toLowerCase()
         const resolvedTableId = datastoreByLowerName.get(targetKey)
@@ -993,43 +949,110 @@ export class Pipeline {
           continue
         }
       }
-      if (edge.kind === 'calls' && edge.to.startsWith('symbol:') && !edge.to.includes('#')) {
-        const rawCallee = edge.to.slice('symbol:'.length)
-        const isDottedCall = rawCallee.includes('.')
-        const calleeName = isDottedCall ? rawCallee.split('.').pop()! : rawCallee
-        const fromFile = edge.from.replace(/^file:/, '')
-        const fromPkg = fromFile.startsWith('packages/') ? fromFile.split('/').slice(0, 2).join('/') : ''
-        const importedFiles = importsByFile.get(fromFile) ?? []
-        let targetSymbol: string | undefined
-        for (const impFile of importedFiles) {
-          const hit = symbolIdByFileAndName.get(impFile)?.get(calleeName)
-          if (hit) {
-            targetSymbol = hit
-            break
-          }
-        }
-        if (!targetSymbol) {
-          targetSymbol = symbolIdByFileAndName.get(fromFile)?.get(calleeName)
-        }
-        // Only apply project-wide unique symbol fallback to bare (non-dotted) identifiers within the same package scope
-        if (!targetSymbol && !isDottedCall) {
-          const globalHits = (symbolIdsByName.get(calleeName) ?? []).filter((cand) => {
-            if (!fromPkg) return !cand.startsWith('symbol:packages/')
-            return cand.startsWith(`symbol:${fromPkg}/`) || !cand.startsWith('symbol:packages/')
-          })
-          if (globalHits.length === 1) targetSymbol = globalHits[0]
-        }
-        if (targetSymbol) {
-          edgesToDelete.push({ from: edge.from, to: edge.to, kind: edge.kind })
-          edgesToUpsert.push({ ...edge, to: targetSymbol, resolved: true })
-          resolvedCount++
-        }
-      }
     }
 
     if (edgesToDelete.length > 0) this.store.deleteEdges(edgesToDelete)
     if (edgesToUpsert.length > 0) this.store.upsertEdges(edgesToUpsert)
     return resolvedCount
+  }
+
+  /**
+   * Works out again where every link of a kind leads, from what the code says. The files on the
+   * other end may have changed since the link was made, even when the file it starts in did not.
+   */
+  private relink(kind: Edge['kind'], prefix: string, findTargets: (written: string, from: string) => string[]): number {
+    const key = (edge: Edge) => `${edge.from}->${edge.to}->${edge.kind}`
+    const present = new Map<string, Edge>()
+    const wanted = new Map<string, Edge>()
+    const exact = new Set<string>()
+    let found = 0
+    const edges = this.store.getEdges(kind)
+    for (const edge of edges) if (edge.resolved && !edge.written) exact.add(key(edge))
+    for (const edge of edges) {
+      if (!edge.to.startsWith(prefix) || exact.has(key(edge))) continue
+      present.set(key(edge), edge)
+      const { written = edge.to, ...rest } = edge
+      const targets = findTargets(written, edge.from)
+      if (targets.length > 0) found++
+      for (const to of targets) {
+        const id = key({ ...rest, to })
+        if (!exact.has(id)) wanted.set(id, { ...rest, to, resolved: true, written })
+      }
+      if (targets.length === 0) wanted.set(key({ ...rest, to: written }), { ...rest, to: written, resolved: false })
+    }
+
+    const removed = [...present].filter(([id]) => !wanted.has(id)).map(([, edge]) => edge)
+    const changed = [...wanted].filter(([id, edge]) => {
+      const old = present.get(id)
+      return !old || old.resolved !== edge.resolved || old.written !== edge.written
+    })
+    if (removed.length > 0) this.store.deleteEdges(removed)
+    if (changed.length > 0) this.store.upsertEdges(changed.map(([, edge]) => edge))
+    for (const edge of removed) this.changedEdgeRecords.set(key(edge), { action: 'removed', kind })
+    for (const [id] of changed) {
+      if (!present.has(id)) this.changedEdgeRecords.set(id, { action: 'added', kind })
+    }
+    return found
+  }
+
+  /** Links files to the functions they call, and components and pages to the components they show. */
+  private linkNames(): number {
+    const components = new Map<string, string[]>()
+    const symbols = new Map<string, string[]>()
+    const pageFiles = new Map<string, string>()
+    const addName = (names: Map<string, string[]>, name: string, id: string) => {
+      const ids = names.get(name)
+      if (ids) ids.push(id)
+      else names.set(name, [id])
+    }
+    for (const node of this.store.getNodes()) {
+      if (node.kind === 'component') addName(components, node.name, node.id)
+      if (node.kind === 'symbol') addName(symbols, node.name, node.id)
+      if (node.kind === 'page') pageFiles.set(node.id, node.file)
+    }
+
+    const fileOf = (id: string) => pageFiles.get(id) ?? id.slice(id.indexOf(':') + 1).split('#')[0]
+    const linkedFrom = (edges: Edge[], targetOf: (id: string) => string) => {
+      const byFile = new Map<string, Set<string>>()
+      for (const edge of edges) {
+        const file = fileOf(edge.from)
+        const targets = byFile.get(file)
+        if (targets) targets.add(targetOf(edge.to))
+        else byFile.set(file, new Set([targetOf(edge.to)]))
+      }
+      return byFile
+    }
+    const used = linkedFrom(this.store.getEdges().filter(isUsageEdge), (id) => id.replace('symbol:', ''))
+    const imported = linkedFrom(this.store.getEdges('imports'), fileOf)
+    const isCode = (file: string) => USAGE_FILE.test(file)
+    const packageOf = (file: string) => /^packages\/[^/]+\//.exec(file)?.[0] ?? ''
+
+    /** The one that is meant, out of everything with this name. */
+    const pick = (ids: string[], file: string, inFile: boolean, guess: (id: string) => boolean): string[] => {
+      const own = inFile && ids.find((id) => fileOf(id) === file)
+      if (own) return [own]
+      const exact = ids.find((id) => used.get(file)?.has(id.slice(id.indexOf(':') + 1)))
+      if (exact) return [exact]
+      // What JavaScript files use from each other is known exactly, so there is nothing to guess
+      const possible = isCode(file) ? ids.filter((id) => !isCode(fileOf(id))) : ids
+      const near = possible.find((id) => imported.get(file)?.has(fileOf(id)))
+      if (near) return [near]
+      const others = possible.filter(guess)
+      return others.length === 1 ? others : []
+    }
+
+    const calls = this.relink('calls', 'symbol:', (written, from) => {
+      const callee = written.slice('symbol:'.length)
+      if (callee.includes('#')) return []
+      const dotted = callee.includes('.')
+      const file = fileOf(from)
+      const inReach = (id: string) => ['', packageOf(file)].includes(packageOf(fileOf(id)))
+      return pick(symbols.get(callee.split('.').pop()!) ?? [], file, !dotted, (id) => !dotted && inReach(id))
+    })
+    const shown = this.relink('renders', 'component:', (written, from) =>
+      pick(components.get(written.slice('component:'.length)) ?? [], fileOf(from), true, () => true)
+    )
+    return calls + shown
   }
 
   /** Links functions to the functions they use. */
@@ -1047,7 +1070,7 @@ export class Pipeline {
     const symbolIds = new Set(this.store.getNodes('symbol').map((symbol) => symbol.id))
     const stale = this.store
       .getEdges('calls')
-      .filter((edge) => edge.resolved && edge.to.startsWith('symbol:') && edge.to.includes('#') && !symbolIds.has(edge.to))
+      .filter((edge) => edge.resolved && !edge.written && edge.to.startsWith('symbol:') && edge.to.includes('#') && !symbolIds.has(edge.to))
     this.store.deleteEdges(stale)
     removed.push(...stale)
 
@@ -1059,9 +1082,10 @@ export class Pipeline {
   }
 
   private async stageLink(): Promise<StageResult> {
-    const resolvedCrossLinks = this.resolveCrossLayerLinks()
+    let resolvedCrossLinks = this.resolveCrossLayerLinks()
     const files = this.store.getNodes('file')
     this.linkUsages(files.filter(isFileNode))
+    resolvedCrossLinks += this.linkNames()
     fileWords(this.root).refresh(files.filter(isFileNode))
 
     // 1. Build reverse dependency graph (importedBy)
@@ -1303,7 +1327,8 @@ export class Pipeline {
     const ownedSet = new Set([...fileNodeIdSet, ...ownedNodeIds])
     const edgesToRemove = this.store
       .getEdges()
-      .filter((e) => ownedSet.has(e.from) || (includeIncoming && ownedSet.has(e.to)))
+      // Links worked out from the code of another file stay, and are worked out again
+      .filter((e) => ownedSet.has(e.from) || (includeIncoming && ownedSet.has(e.to) && !e.written))
     if (edgesToRemove.length > 0) {
       this.store.deleteEdges(edgesToRemove.map((e) => ({ from: e.from, to: e.to, kind: e.kind })))
       for (const e of edgesToRemove) {

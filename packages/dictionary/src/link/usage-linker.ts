@@ -7,7 +7,7 @@ import { CODE_FILE } from './code'
 import { codeCache, findCodeLinks } from './code/code-linker'
 import { readUsages, USAGE_FILE, type FileUsages, type ReExport } from './usages'
 
-const usageCache = (root: string) => new FileCache(root, 'usages', 3, readUsages)
+const usageCache = (root: string) => new FileCache(root, 'usages', 4, readUsages)
 
 type ResolveImport = (source: string, fromFile: string) => string | null
 

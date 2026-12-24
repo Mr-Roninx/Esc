@@ -401,7 +401,9 @@ export function readUsages(filePath: string, content: string): FileUsages {
           value = value.parent
         }
         const { path, called } = readFrom(value)
-        useModule(node, by, module, path, called)
+        // `lazy(() => import('./Page'))` hands over what the file exports by default
+        const handedOver = ts.isArrowFunction(value.parent) && value.parent.body === value
+        useModule(node, by, module, handedOver ? ['default'] : path, called)
       }
       if (ts.isPropertyAccessExpression(node.expression)) useMethod(node.expression, by)
     }

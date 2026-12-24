@@ -6,6 +6,18 @@ import { loadConfig, Config } from '../config'
 import { atomicWritePrivateFile } from '../atomic-file'
 import { workspacePath } from '../workspace-boundary'
 
+/** Keeps what Esc can work out again, and what belongs to one computer, out of git. */
+const GITIGNORE = `# Written by esc init. Git keeps your decisions, work history and rules.
+# Everything else is worked out from the code or belongs to this computer.
+/*
+!/.gitignore
+!/AGENTS.esc.md
+!/rules.yml
+!/decisions/
+!/ledger/
+/ledger/handoffs/
+`
+
 interface InitOptions {
   'no-llm'?: boolean
   yes?: boolean
@@ -18,6 +30,9 @@ export async function cmdInit(options: InitOptions = {}) {
   if (!fs.existsSync(escDir)) {
     fs.mkdirSync(escDir, { recursive: true })
   }
+
+  const gitignorePath = workspacePath(projectRoot, '.esc/.gitignore')
+  if (!fs.existsSync(gitignorePath)) fs.writeFileSync(gitignorePath, GITIGNORE)
 
   const configPath = workspacePath(projectRoot, '.esc/config.json')
   const yes = options.yes || false

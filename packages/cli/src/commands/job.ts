@@ -109,7 +109,7 @@ export async function cmdJob(
           console.log(`  Expires: ${new Date(res.claim.expiresAt).toISOString()}`)
           console.log(`  Locked Files: [${res.claim.lockedFiles.join(', ')}]`)
         } else {
-          console.log(`[esc job] Claim declined: ${res.reason}`)
+          throw new Error(`Claim declined: ${res.reason}`)
         }
         break
       }
@@ -121,6 +121,7 @@ export async function cmdJob(
           process.exit(1)
         }
         const res = jobManager.completeTask(claimId)
+        if (!res.success) throw new Error(res.message)
         console.log(`[esc job] ${res.message}`)
         if (res.handoffFile) {
           console.log(`[esc job] Handoff card registered: ${res.handoffFile}`)
