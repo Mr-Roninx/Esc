@@ -222,7 +222,9 @@ export class RazorpayBillingProvider implements BillingProvider {
       payload?.notes?.keyId
 
     if (!keyId) {
-      return { event: eventType, handled: false, details: 'Missing keyId in Razorpay webhook payload' }
+      // Bank downtime, or a payment for another app on the same Razorpay account. Answering with an
+      // error would make Razorpay retry it and in the end switch the webhook off.
+      return { event: eventType, handled: true, details: 'Not an Esc payment' }
     }
 
     const rawTier =

@@ -100,6 +100,14 @@ it('tells the owner about a payment that matches no account', async () => {
   expect(error).toHaveBeenCalledWith(expect.stringContaining('pay_1'))
 })
 
+it('accepts messages that are not about Esc, without changing any plan', async () => {
+  const other = { entity: { id: 'pay_9', order_id: 'order_9', amount: 14900, currency: 'INR', notes: [] } }
+  const before = fs.readFileSync(path.join(root, '.esc/keys.json'), 'utf8')
+  expect((await send('payment.captured', { payment: other })).handled).toBe(true)
+  expect((await send('payment.downtime.started', { 'payment.downtime': { entity: { id: 'down_1' } } })).handled).toBe(true)
+  expect(fs.readFileSync(path.join(root, '.esc/keys.json'), 'utf8')).toBe(before)
+})
+
 it('never points customers at another person’s npm package', () => {
   const docs = ['README.md', 'PRODUCTION_RUNBOOK.md', 'REALTIME_USER_GUIDE.md', 'packages/cli/README.md']
   const wrong = docs.filter((file) => /^\s*npm (i|install) .*\besc-cli\b/m.test(fs.readFileSync(path.resolve(file), 'utf8')))
