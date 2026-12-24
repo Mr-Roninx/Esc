@@ -14,7 +14,7 @@ import {
   BILLING_PLANS,
 } from './types'
 import { isWebhookProcessed, markWebhookProcessed } from './processed-webhooks'
-import { upgradeKeyTier, topUpKeyCredits, recordPaymentFailure } from './quota'
+import { upgradeKeyTier, topUpKeyCredits, recordPaymentFailure, endRefundedPeriod } from './quota'
 
 export interface RazorpayConfig {
   keyId?: string
@@ -193,10 +193,11 @@ export class RazorpayBillingProvider implements BillingProvider {
     const eventType = payload?.event || payload?.type || 'payment.captured'
     const paymentEntity = payload?.payload?.payment?.entity
     const orderEntity = payload?.payload?.order?.entity
+    const refundEntity = payload?.payload?.refund?.entity
 
     // One payment produces several events (failed, authorized, captured), so its id alone does not
     // identify an event. Razorpay's own event id is only in an unsigned header, so it is not used.
-    const entityId = paymentEntity?.id || orderEntity?.id
+    const entityId = refundEntity?.id || paymentEntity?.id || orderEntity?.id
     const eventId = payload?.id || `${eventType}:${entityId || `rzp_evt_${Date.now()}`}`
 
     // payment.captured and order.paid both report the same money: credit it once.
@@ -263,6 +264,11 @@ export class RazorpayBillingProvider implements BillingProvider {
           this.projectRoot
         )
 
+        if (!upgraded) {
+          // Money was taken but nobody got a plan, so the owner has to refund it
+          console.error(`[esc billing] Payment ${paymentId} matches no account. Refund it in Razorpay.`)
+        }
+
         result = {
           event: eventType,
           handled: true,
@@ -281,6 +287,19 @@ export class RazorpayBillingProvider implements BillingProvider {
       case 'payment.failed': {
         const status = recordPaymentFailure(keyId, this.projectRoot)
         result = { event: eventType, handled: true, details: { status } }
+        break
+      }
+
+      case 'refund.processed': {
+        // A partial refund is a goodwill gesture and keeps the plan
+        const full =
+          paymentEntity?.refund_status === 'full' ||
+          (typeof paymentEntity?.amount === 'number' && paymentEntity.amount_refunded === paymentEntity.amount)
+        const ended =
+          full && typeof paymentEntity?.order_id === 'string'
+            ? endRefundedPeriod(keyId, paymentEntity.order_id, this.projectRoot)
+            : null
+        result = { event: eventType, handled: true, details: { full, planChanged: Boolean(ended) } }
         break
       }
 

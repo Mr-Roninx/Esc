@@ -1,11 +1,14 @@
 import { useState } from 'react'
+import { SITE } from '../site'
 import { CopyButton } from './CopyButton'
+
+const INSTALL = SITE.installUrl && `npm install -g ${SITE.installUrl}`
 
 /** Results are from running these commands on a copy of fixtures/nextjs-saas. */
 const STEPS = [
   { command: 'esc init --yes', name: 'Add', result: 'Esc is ready.' },
   { command: 'esc sync', name: 'Map', result: '57 parts mapped.' },
-  { command: 'esc blast "PaymentCard"', name: 'Check', result: '23 parts affected.' },
+  { command: 'esc blast "PaymentCard"', name: 'Check', result: '1 part affected.' },
 ]
 
 const COLUMNS = 19
@@ -14,12 +17,12 @@ const START = 28 // the middle tile
 const distance = (index: number) =>
   Math.hypot((index % COLUMNS) - (START % COLUMNS), Math.floor(index / COLUMNS) - Math.floor(START / COLUMNS))
 
-/** The 23 tiles nearest the middle, to match the sample result. */
+/** The tile nearest the middle, to match the sample result. */
 const AFFECTED = new Set(
   Array.from({ length: PARTS }, (_, index) => index)
     .filter((index) => index !== START)
     .sort((a, b) => distance(a) - distance(b))
-    .slice(0, 23)
+    .slice(0, 1)
 )
 
 export function InstallMap() {
@@ -44,6 +47,13 @@ export function InstallMap() {
           ))}
         </div>
       </div>
+      {INSTALL && (
+        <p className="map-command map-install">
+          <span>First, install it.</span>
+          <code>{INSTALL}</code>
+          <CopyButton text={INSTALL} label="Copy the install command" />
+        </p>
+      )}
       <div className="map-tiles" aria-hidden="true">
         {Array.from({ length: PARTS }, (_, index) => (
           <i key={index} data-state={tile(index)} style={{ '--d': distance(index) } as React.CSSProperties} />

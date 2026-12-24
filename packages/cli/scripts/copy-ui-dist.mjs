@@ -10,5 +10,5 @@ const targetUiDist = path.resolve(cliRoot, 'ui-dist')
 if (fs.existsSync(uiDist) && fs.existsSync(path.join(uiDist, 'index.html'))) {
   fs.rmSync(targetUiDist, { recursive: true, force: true })
   fs.cpSync(uiDist, targetUiDist, { recursive: true })
-  console.log('[esc-cli] Bundled @esc/ui dist assets into ui-dist/')
+  console.log('[esc-engine] Bundled @esc/ui dist assets into ui-dist/')
 }

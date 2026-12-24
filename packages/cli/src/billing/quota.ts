@@ -89,6 +89,8 @@ export function readBillingAudit(
   }
 }
 
+const PAID_PERIOD_MS = 30 * 24 * 60 * 60 * 1000
+
 /** True once the key's current billing period has ended. */
 function isPeriodOver(billing: BillingInfo): boolean {
   return Boolean(billing.currentPeriodEnd) && Date.now() >= new Date(billing.currentPeriodEnd!).getTime()
@@ -331,16 +333,24 @@ export function upgradeKeyTier(
 
     const plan = BILLING_PLANS[tier] || BILLING_PLANS.free
     const now = new Date()
-    const periodEnd = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
 
     const current = currentBillingLocked(target, projectRoot)
+    // Paying again before a paid month ends adds to it, so no paid day or action is lost
+    const paidEarly =
+      details.paymentProvider === 'razorpay' &&
+      current.paymentProvider === 'razorpay' &&
+      current.tier === tier &&
+      current.status === 'active' &&
+      Boolean(current.currentPeriodEnd)
+    const periodStart = paidEarly ? Date.parse(current.currentPeriodEnd!) : now.getTime()
+    const periodEnd = new Date(periodStart + PAID_PERIOD_MS)
     const extraTopUpCredits = Math.max(0, current.creditsRemaining - current.creditsMonthlyQuota)
 
     target.billing = {
       ...current,
       tier,
       status: 'active',
-      creditsRemaining: plan.monthlyQuota + extraTopUpCredits,
+      creditsRemaining: plan.monthlyQuota + (paidEarly ? current.creditsRemaining : extraTopUpCredits),
       creditsMonthlyQuota: plan.monthlyQuota,
       currentPeriodEnd: periodEnd.toISOString(),
       lastPaymentDate: now.toISOString(),
@@ -361,6 +371,46 @@ export function upgradeKeyTier(
       projectRoot
     )
 
+    return target
+  })
+}
+
+/**
+ * Takes back the month a fully refunded payment bought. Only the latest payment counts: an older
+ * one was already replaced by a newer purchase. Returns null when nothing had to change.
+ */
+export function endRefundedPeriod(
+  keyId: string,
+  orderId: string,
+  projectRoot: string = process.cwd()
+): KeyMetadata | null {
+  return withKeysLock(projectRoot, () => {
+    const keys = loadKeys(projectRoot)
+    const target = keys.find((k) => k.id === keyId)
+    const billing = target?.billing
+    if (!target || !billing || billing.tier === 'free' || billing.subscriptionId !== orderId) return null
+    if (!billing.currentPeriodEnd) return null
+
+    const now = new Date()
+    const periodEnd = Date.parse(billing.currentPeriodEnd) - PAID_PERIOD_MS
+    billing.currentPeriodEnd = new Date(periodEnd).toISOString()
+    // The same refund reported again must not take a second month
+    delete billing.subscriptionId
+    if (periodEnd <= now.getTime()) billing.status = 'canceled'
+    else billing.creditsRemaining = Math.max(0, billing.creditsRemaining - billing.creditsMonthlyQuota)
+    saveKeys(keys, projectRoot)
+
+    recordBillingAudit(
+      {
+        ts: now.toISOString(),
+        keyId,
+        op: 'payment_refunded',
+        amount: 0,
+        remaining: billing.creditsRemaining,
+        tier: billing.tier,
+      },
+      projectRoot
+    )
     return target
   })
 }

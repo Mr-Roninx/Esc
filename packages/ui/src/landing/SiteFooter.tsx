@@ -5,10 +5,9 @@ import type { AppRoute } from '../LandingPage'
 export interface SiteFooterProps {
   user: AccountUser | null
   onNavigate: (route: AppRoute) => void
-  onTerms: () => void
 }
 
-export function SiteFooter({ user, onNavigate, onTerms }: SiteFooterProps) {
+export function SiteFooter({ user, onNavigate }: SiteFooterProps) {
   const route = (target: AppRoute) => ({
     href: target,
     onClick: (event: MouseEvent) => {
@@ -26,9 +25,12 @@ export function SiteFooter({ user, onNavigate, onTerms }: SiteFooterProps) {
         <a {...route('/payment')}>Pricing</a>
         {!user && <a {...route('/signin')}>Sign in</a>}
         <a href="https://github.com/Mr-Roninx/Esc">GitHub</a>
-        <button type="button" className="footer-dialog-trigger" onClick={onTerms}>
-          Terms &amp; privacy
-        </button>
+      </nav>
+      <nav className="foot-small" aria-label="Policies">
+        <a {...route('/terms')}>Terms</a>
+        <a {...route('/privacy')}>Privacy</a>
+        <a {...route('/refunds')}>Refunds</a>
+        <a {...route('/contact')}>Contact</a>
       </nav>
       <p>Your code stays on your computer. Open source, MIT license.</p>
     </footer>

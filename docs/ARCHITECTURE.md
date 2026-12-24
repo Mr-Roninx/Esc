@@ -34,7 +34,7 @@ esc/
   packages/
     dictionary/   @esc/dictionary: core/ scan/ parse/ extract/ store/ graph/ ledger/
                   rules/ verify/ preflight/ packer/ render/ llm/ plans/
-    cli/          esc-cli: commands/, mcp/, connect/, hooks/, integrations/
+    cli/          esc-engine: commands/, mcp/, connect/, hooks/, integrations/
     ui/           (M4) local web viewer
   fixtures/       nextjs-saas, express-api (small realistic sample apps)
   bench/          tasks.json (ground truth), runner, baselines

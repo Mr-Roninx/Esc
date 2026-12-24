@@ -115,36 +115,6 @@ body {
   border-color: var(--border-strong);
 }
 
-.legal-dialog {
-  max-width: 34rem;
-  width: calc(100% - 2rem);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  padding: 0;
-  margin: auto;
-}
-
-.legal-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(4px);
-}
-
-.legal-dialog-inner {
-  padding: 1.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.875rem;
-}
-
-.legal-dialog-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 1rem;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .obsidian-shell *,
   .obsidian-shell *::before,

@@ -159,7 +159,12 @@ export const PaymentPage: React.FC<PaymentPageProps> = ({ user, checkingAccount,
               ? 'No card needed.'
               : testMode
                 ? 'Test mode. No money is taken.'
-                : 'One payment covers 30 days. It doesn’t renew by itself. UPI, cards and net banking through Razorpay.'}
+                : 'One payment covers 30 days. It doesn’t renew by itself. UPI, cards and net banking through Razorpay.'}{' '}
+            {chosen && chosen.tier !== 'free' && (
+              <>
+                By paying you agree to the <a href="/terms">terms</a> and <a href="/refunds">refund policy</a>.
+              </>
+            )}
           </p>
           {checkout ? (
             <div className="pay-ready" role="status">

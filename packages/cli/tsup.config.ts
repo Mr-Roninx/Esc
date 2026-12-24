@@ -18,11 +18,10 @@ export default defineConfig({
   splitting: true,
   minify: false,
   clean: true,
-  // One file loads much faster than the many zod is made of
-  noExternal: ['zod'],
+  // One file loads much faster than the many zod is made of. The dictionary is not on npm, so it ships inside.
+  noExternal: ['zod', '@esc/dictionary'],
   onSuccess: async () => copyFileSync('../../node_modules/zod/LICENSE', 'dist/zod-LICENSE.txt'),
   external: [
-    '@esc/dictionary',
     /^@modelcontextprotocol\//,
     'better-sqlite3',
     'typescript',

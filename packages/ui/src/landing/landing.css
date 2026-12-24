@@ -140,6 +140,8 @@
 .map-tiles [data-state='empty'] { box-shadow: inset 0 0 0 2px var(--edge); background: none; }
 .map-command { display: flex; align-items: center; gap: 1.25rem; flex-wrap: wrap; font-size: clamp(1.125rem, 2vw, 1.75rem); }
 .map-command .copy { font-size: 1rem; }
+.map-install { margin-top: 2rem; }
+.map-command code { min-width: 0; overflow-wrap: anywhere; }
 .map-result { font-size: clamp(1.5rem, 2.6vw, 2.25rem); font-weight: 560; letter-spacing: -0.02em; color: var(--lime); }
 .install-map .install-note { margin-top: 2rem; }
 
@@ -172,7 +174,10 @@
 .esc-ui.foot .foot-links :is(a, button) { min-height: 1.08em; line-height: 1; }
 .esc-ui.foot .foot-links :is(a, button):hover { color: var(--lime); text-decoration: none; }
 .foot .foot-links:hover :is(a, button):not(:hover) { color: var(--dot); }
-.foot p { margin-top: clamp(3rem, 6vw, 5rem); font-size: 1.125rem; color: var(--quiet); }
+.foot-small { display: flex; flex-wrap: wrap; gap: 0 1.75rem; margin-top: clamp(3rem, 6vw, 5rem); font-size: 1.125rem; }
+.foot-small a { color: inherit; display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: none; }
+.foot-small a:hover { text-decoration: underline; text-underline-offset: 0.3em; }
+.foot p { margin-top: 1rem; font-size: 1.125rem; color: var(--quiet); }
 
 @media (max-width: 760px) {
   .foot .foot-links { display: grid; justify-items: start; font-size: 11.5vw; }

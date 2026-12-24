@@ -17,8 +17,9 @@
 
 ### Global CLI Installation
 ```bash
-npm install -g esc-cli
+npm install -g https://esc-engine.vercel.app/esc.tgz
 ```
+The website build makes this file (`npm run build:site`). Never use `npm install -g esc-cli`: that package belongs to someone else.
 
 ### Local Project Initialization
 Within any codebase:
@@ -80,6 +81,11 @@ docker compose up -d --build
 ```bash
 esc auth reset-password user@example.com
 esc auth reset-password user@example.com --set-password "new-strong-password"
+esc auth delete-account user@example.com --yes
+```
+- With `ESC_ACCOUNT_STORE=postgres` and `DATABASE_URL` set, these commands change the live accounts. Check that the request came from the account's own email address first. Then, from the project folder, with your live settings in `.env`:
+```bash
+ESC_ACCOUNT_STORE=postgres node --env-file=.env packages/cli/dist/index.mjs auth reset-password user@example.com --url https://<your-site>
 ```
 
 ---
@@ -92,7 +98,7 @@ Esc keeps billing simple with **3 Razorpay INR plans**:
 | :--- | :--- | :--- | :--- |
 | **Free** | **₹0** | 1,000 ops | Local indexing, 3D graph, AST parsing, community MCP gateway |
 | **Standard** | **₹49 / mo** | **25,000 ops** | Live watcher, decision flowcharts, Razorpay UPI, QR, Cards & NetBanking |
-| **Pro** | **₹149 / mo** | **100,000 ops** | Cross-repo workspaces, PR blast-radius checks & multi-device sync |
+| **Pro** | **₹149 / mo** | **100,000 ops** | Map export, drift and incident tracking |
 
 ### Managing Subscriptions via CLI:
 ```bash
@@ -206,6 +212,7 @@ Configure your **Razorpay Dashboard** webhook endpoint:
   - `payment.captured`
   - `order.paid`
   - `payment.failed`
+  - `refund.processed` (a full refund ends the paid month)
 
 Esc automatically enforces:
 - **Timing-Safe HMAC-SHA256 Webhook Verification** (`x-razorpay-signature` verified against raw request bytes)
@@ -216,5 +223,5 @@ Esc automatically enforces:
 
 1. Host the server with permanent storage for `.esc`, or keep accounts in Postgres (see `OPERATIONS.md`). Losing them disconnects every customer.
 2. Check that `https://<your-site>/api/account/plan` answers 401 without a key and does not redirect.
-3. Build the package with `ESC_ACCOUNT_URL=https://<your-site> npm run build -w esc-cli`. The build prints the address it used.
-4. Rollback: build and publish again without `ESC_ACCOUNT_URL`.
+3. Build the website and the program with `ESC_ACCOUNT_URL=https://<your-site> npm run build:site`. Customers install it from `https://<your-site>/esc.tgz`. On Vercel, `vercel.json` does this.
+4. Rollback: deploy the previous website version. Customers who already installed keep their version.

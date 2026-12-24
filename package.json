@@ -31,14 +31,15 @@
     "sync": "node packages/cli/dist/index.mjs sync",
     "doctor": "node packages/cli/dist/index.mjs doctor",
     "dev:ui": "npm run dev --workspace=@esc/ui",
-    "build": "npm run build --workspace=@esc/dictionary && npm run build --workspace=@esc/ui && npm run build --workspace=esc-cli",
+    "build": "npm run build --workspace=@esc/dictionary && npm run build --workspace=@esc/ui && npm run build --workspace=esc-engine",
+    "build:site": "node scripts/build-site.mjs",
     "test": "vitest run",
     "test:e2e": "node scripts/playwright-suite.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
     "bench": "node bench/runner.mjs",
     "audit": "npm audit --audit-level=high",
-    "packcheck": "npm pack --dry-run --workspace=@esc/dictionary --workspace=esc-cli"
+    "packcheck": "npm pack --dry-run --workspace=esc-engine"
   },
   "keywords": [
     "developer-tools",

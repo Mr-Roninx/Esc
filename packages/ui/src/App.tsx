@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { LandingPage, type AppRoute } from './LandingPage'
 import { PaymentPage } from './PaymentPage'
 import { UsagePage } from './UsagePage'
 import { AuthPage } from './AuthPage'
+import { POLICY_ROUTES, PolicyPage } from './PolicyPage'
 import { SiteFooter } from './landing/SiteFooter'
 import { SiteNav } from './landing/SiteNav'
 import { getAuthToken, getCurrentAccount, logoutAccount, type AccountUser } from './api'
@@ -23,6 +24,8 @@ function parseRouteFromLocation(): {
   const resetToken = params.get('token') || undefined
   const next = returnRoute(params.get('next')) ?? '/payment'
 
+  const policy = POLICY_ROUTES.find((item) => item === path)
+  if (policy) return { route: policy, plan, next }
   if (path === '/payment') return { route: '/payment', plan, next }
   if (path === '/usage') return { route: '/usage', plan, next }
   if (path === '/signin') return { route: '/signin', plan, next }
@@ -41,7 +44,6 @@ export default function App() {
   const [user, setUser] = useState<AccountUser | null>(null)
   const [checkingAccount, setCheckingAccount] = useState(() => Boolean(getAuthToken()))
   const [authRevision, setAuthRevision] = useState(0)
-  const legalDialogRef = useRef<HTMLDialogElement>(null)
 
   const navigate = useCallback(
     (target: AppRoute, options?: { plan?: string; next?: string }) => {
@@ -122,6 +124,7 @@ export default function App() {
 
       <main id="main-content" className="main-content">
         {route === '/' && <LandingPage user={user} onNavigate={navigate} />}
+        {POLICY_ROUTES.map((item) => route === item && <PolicyPage key={item} route={item} />)}
         {route === '/payment' && (
           <PaymentPage
             user={user}
@@ -173,40 +176,7 @@ export default function App() {
         )}
       </main>
 
-      <SiteFooter user={user} onNavigate={navigate} onTerms={() => legalDialogRef.current?.showModal()} />
-
-      <dialog
-        ref={legalDialogRef}
-        className="legal-dialog"
-        aria-labelledby="legal-dialog-title"
-        {...({ closedby: 'any' } as Record<string, string>)}
-      >
-        <form method="dialog" className="legal-dialog-inner">
-          <div className="legal-dialog-head">
-            <h2 id="legal-dialog-title" className="card-title">
-              Commercial Terms, Privacy &amp; Refund Policy
-            </h2>
-            <button type="submit" className="btn-copy-inline" aria-label="Close legal information">
-              Close
-            </button>
-          </div>
-          <p className="card-body">
-            <strong>Privacy &amp; Data:</strong> Esc indexes your source code locally inside{' '}
-            <code>.esc/</code> using SQLite WAL. Hosted accounts store only your name, email,
-            scrypt password hash, and billing tier metadata.
-          </p>
-          <p className="card-body">
-            <strong>Subscriptions &amp; Refunds:</strong> Monthly plans renew per cycle and can be
-            canceled anytime in the Billing portal. Full refunds are honored within 7 days of initial
-            paid charge via support.
-          </p>
-          <p className="card-body">
-            <strong>Support &amp; Licensing:</strong> Esc core CLI and dictionary packages are MIT
-            licensed. Reach commercial support via your workspace administrator or GitHub repository
-            issues.
-          </p>
-        </form>
-      </dialog>
+      <SiteFooter user={user} onNavigate={navigate} />
     </div>
   )
 }

@@ -21,7 +21,9 @@ function loadedAtStart(file = ENTRY, seen = new Set<string>()): Set<string> {
 describe('starting Esc', () => {
   it('leaves the servers and login libraries until a command needs them', () => {
     const loaded = [...loadedAtStart()]
-    expect(loaded).toContain('@esc/dictionary')
+    expect(loaded).toContain('better-sqlite3')
+    // Not on npm, so an installed copy could not find it
+    expect(loaded).not.toContain('@esc/dictionary')
     expect(loaded.filter((name) => /modelcontextprotocol|^jose$|^pino$|^zod/.test(name))).toEqual([])
   })
 

@@ -6,6 +6,7 @@ import { createRequire } from 'module'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Client as PgClient } from 'pg'
 import { clearAuthLockoutsForTest } from '../../packages/cli/src/auth/users'
+import { cmdAuth } from '../../packages/cli/src/commands/auth'
 import { createEscServer, type ServeHandle } from '../../packages/cli/src/commands/serve'
 import { cleanup, makeTempProject } from '../helpers'
 
@@ -226,6 +227,63 @@ describe.skipIf(!adminUrl)('accounts in Postgres', () => {
     const status = await (await get(second, '/api/billing/status', sessionToken)).json()
     expect(status.billing.tier).toBe('pro')
     expect(status.recentActivity.filter((entry: { op: string }) => entry.op === 'upgrade_to_pro')).toHaveLength(1)
+  })
+
+  describe('owner commands', () => {
+    let output: string[]
+    beforeEach(() => {
+      output = []
+      vi.spyOn(console, 'log').mockImplementation((line) => void output.push(String(line)))
+      vi.mocked(console.error).mockImplementation((line) => void output.push(String(line)))
+      vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new Error(`exit ${code}`)
+      })
+    })
+
+    it('make a reset link that works on the running server', async () => {
+      const server = await start()
+      await signUp(server, 'a@example.com')
+      // Accounts of the folder the command runs in must not reach the live database
+      const elsewhere = newRoot()
+      fs.mkdirSync(path.join(elsewhere, '.esc'), { recursive: true })
+      const own = JSON.stringify([{ id: 'local', email: 'local@example.com' }])
+      fs.writeFileSync(path.join(elsewhere, '.esc/users.json'), own)
+
+      await cmdAuth(['reset-password', 'a@example.com'], { url: 'https://esc.example.com' }, elsewhere)
+      const token = output.join('\n').match(/https:\/\/esc\.example\.com\/reset-password\?token=(esc_rst_\w+)/)?.[1]
+      const reset = await post(server, '/api/auth/reset-password', { token, newPassword: 'another-long-password' })
+      expect(reset.status).toBe(200)
+      expect((await signIn(server, 'a@example.com', 'another-long-password')).status).toBe(200)
+      expect((await signIn(server, 'a@example.com')).status).toBe(401)
+      expect(fs.readFileSync(path.join(elsewhere, '.esc/users.json'), 'utf-8')).toBe(own)
+      const { rows } = await sql.query("select content from esc_accounts where name = 'users.json'")
+      expect(rows[0].content).not.toContain('local@example.com')
+    })
+
+    it('ask for the website address instead of making a link that cannot work', async () => {
+      vi.stubEnv('ESC_PUBLIC_ORIGIN', '')
+      vi.stubEnv('ESC_ALLOWED_ORIGINS', '')
+      await expect(cmdAuth(['reset-password', 'a@example.com'], {}, newRoot())).rejects.toThrow('exit 1')
+      expect(output.join('\n')).toContain('--url')
+    })
+
+    it('delete an account with its sign-ins and keys, and nobody else’s', async () => {
+      const server = await start()
+      const { token: session } = await (await signUp(server, 'a@example.com')).json()
+      const { token: key } = await (await post(server, '/api/auth/cli-token', {}, bearer(session))).json()
+      await signUp(server, 'b@example.com')
+
+      await expect(cmdAuth(['delete-account', 'a@example.com'], {}, newRoot())).rejects.toThrow('exit 1')
+      expect((await signIn(server, 'a@example.com')).status).toBe(200)
+
+      await cmdAuth(['delete-account', 'a@example.com'], { yes: true }, newRoot())
+      expect((await signIn(server, 'a@example.com')).status).toBe(401)
+      expect((await get(server, '/api/auth/me', session)).status).toBe(401)
+      expect((await get(server, '/api/account/plan', key)).status).toBe(401)
+      expect((await signIn(server, 'b@example.com')).status).toBe(200)
+      const { rows } = await sql.query('select content from esc_accounts')
+      expect(rows.map((row) => row.content).join()).not.toContain('a@example.com')
+    })
   })
 
   it('counts a usage report once, also after a restart', async () => {

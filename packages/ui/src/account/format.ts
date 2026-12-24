@@ -27,6 +27,7 @@ const EVENTS: Record<string, string> = {
   upgrade_to_pro: 'Moved to Pro',
   topup_credits: 'Added actions',
   payment_failed: 'Payment failed',
+  payment_refunded: 'Payment refunded',
   status_active: 'Plan active',
   status_past_due: 'Payment due',
   status_unpaid: 'Payment failed',

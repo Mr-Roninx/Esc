@@ -668,10 +668,11 @@ export function createDefaultDispatcher(): CliDispatcher {
     name: 'auth',
     category: 'realtime',
     summary: 'Manage local user account recovery and password resets',
-    usage: 'esc auth reset-password <email> [--set-password <pwd>] [--url <origin>]',
+    usage: 'esc auth <reset-password|delete-account> <email> [--set-password <pwd>] [--url <origin>] [--yes]',
     options: [
       { name: 'set-password', type: 'string', description: 'Set a new password directly (8+ chars)' },
       { name: 'url', type: 'string', description: 'Base origin URL for the reset link' },
+      { name: 'yes', type: 'boolean', description: 'Confirm deleting an account' },
     ],
     examples: [
       'esc auth reset-password builder@example.com',

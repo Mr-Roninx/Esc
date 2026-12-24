@@ -359,6 +359,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           </button>
         </form>
 
+        {mode === 'signup' && (
+          <p className="acct-hint acct-agree">
+            By creating an account you agree to the <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.
+          </p>
+        )}
+        {mode === 'forgot' && (
+          <p className="acct-hint acct-agree">
+            No email? <a href="/contact">Contact us</a>.
+          </p>
+        )}
+
         <div className="acct-links">
           {mode === 'signin' && (
             <>

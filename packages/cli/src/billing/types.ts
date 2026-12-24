@@ -55,10 +55,10 @@ export const BILLING_PLANS: Record<SubscriptionTier, BillingPlan> = {
     interval: 'month',
     monthlyQuota: 1000,
     features: [
-      'Local CLI scans & stdio MCP',
-      'Single-repository local 3D spatial graph',
-      'Deterministic AST symbols & trace',
-      '1,000 API / daemon ops per month',
+      'Map your code on your own computer',
+      'See what a change affects',
+      'Use the map from AI coding agents',
+      '1,000 actions a month',
     ],
   },
   standard: {
@@ -71,10 +71,10 @@ export const BILLING_PLANS: Record<SubscriptionTier, BillingPlan> = {
     badge: 'POPULAR',
     razorpayPlanId: 'plan_esc_standard_49',
     features: [
-      'Live map updates as you save, for one workspace',
-      '25,000 monthly operational compute credits',
-      'Full control-flow logic tree extraction',
-      'Instant Razorpay UPI, QR, Cards & NetBanking checkout',
+      'Everything in Free',
+      'The map updates as you save',
+      'See the steps and choices inside your code',
+      '25,000 actions a month',
     ],
   },
   pro: {
@@ -88,9 +88,9 @@ export const BILLING_PLANS: Record<SubscriptionTier, BillingPlan> = {
     razorpayPlanId: 'plan_esc_pro_149',
     features: [
       'Everything in Standard',
-      'Unlimited local & cross-repo workspaces',
-      '100,000 monthly operational compute credits',
-      'Automated GitHub PR blast-radius checks & multi-device sync',
+      'Export the map',
+      'Track drift and incidents',
+      '100,000 actions a month',
     ],
   },
 }

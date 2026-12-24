@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react'
 import type { AccountUser } from './api'
+import type { PolicyRoute } from './PolicyPage'
 import { FeaturesSwitch } from './landing/FeaturesSwitch'
 import { HowLayers } from './landing/HowLayers'
 import { InstallMap } from './landing/InstallMap'
@@ -7,7 +8,7 @@ import { PlanStairs } from './landing/PlanStairs'
 import { RippleField } from './landing/RippleField'
 import './landing/landing.css'
 
-export type AppRoute = '/' | '/payment' | '/usage' | '/signin' | '/signup' | '/forgot-password' | '/reset-password'
+export type AppRoute = '/' | '/payment' | '/usage' | '/signin' | '/signup' | '/forgot-password' | '/reset-password' | PolicyRoute
 
 export interface LandingPageProps {
   user: AccountUser | null

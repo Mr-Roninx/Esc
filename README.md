@@ -196,7 +196,7 @@ Esc parses polyglot codebases deterministically with **zero external language SD
 **Requirements:** Node.js `&gt;= 20`
 
 ```bash
-# 1. Install dependencies & build all packages (@esc/dictionary, @esc/ui, esc-cli)
+# 1. Install dependencies & build all packages (@esc/dictionary, @esc/ui, esc-engine)
 npm ci
 npm run build
 
@@ -352,7 +352,7 @@ Release builds check plans with the website set in `ESC_ACCOUNT_URL` at build ti
 | :--- | :--- | :--- | :--- |
 | **Free** | **`₹0`** | `1,000 ops / mo` | Local indexing, 3D spatial graph, `sync`, `blast`, `trace`, CLI &amp; stdio MCP |
 | **Standard** (`POPULAR`) | **`₹49 / mo`** | `25,000 ops / mo` | Everything in Free + live watcher (`esc watch`), control-flow trees (`esc flow`), Razorpay UPI / QR / Cards / NetBanking |
-| **Pro** (`PRO`) | **`₹149 / mo`** | `100,000 ops / mo` | Everything in Standard + cross-repo `export`, `drift` &amp; `incident` correlation, full `quality` scorecard, and multi-device sync |
+| **Pro** (`PRO`) | **`₹149 / mo`** | `100,000 ops / mo` | Everything in Standard + `export`, `drift` &amp; `incident` tracking, and the full `quality` scorecard |
 
 ### 🔑 Password Reset Delivery Options
 
@@ -406,7 +406,7 @@ GitHub Actions workflows in [ci.yml](.github/workflows/ci.yml) and [esc-pr-check
 ```bash
 npm run typecheck   # Strict TypeScript checks across all workspaces
 npm run lint        # ESLint with zero warnings permitted
-npm run build       # Builds @esc/dictionary, @esc/ui & esc-cli
+npm run build       # Builds @esc/dictionary, @esc/ui & esc-engine
 npm test            # Full Vitest suite (CLI gates, RBAC, Razorpay, Auth, Graph)
 npm run test:e2e    # Playwright end-to-end check on Landing, Auth, Forgot Password & Payment
 npm run doctor      # Verifies SQLite WAL integrity, schema v4, ledger & graph evidence

@@ -156,13 +156,23 @@ async function runPlaywrightSuite() {
     )
     await page.screenshot({ path: path.join(shotsDir, 'commercial-usage.png') })
 
-    // Legal dialog check
-    await page.click('.footer-dialog-trigger')
-    await page.waitForSelector('dialog.legal-dialog[open]')
-    record('Terms & Privacy Modal Opens Cleanly', true)
-    await page.click('dialog.legal-dialog button[type="submit"]')
-    await page.waitForTimeout(100)
-    record('Terms & Privacy Modal Closes Cleanly', (await page.$('dialog.legal-dialog[open]')) === null)
+    // Policy pages: reached from the footer, and by their own address
+    for (const name of ['Terms', 'Privacy', 'Refunds', 'Contact']) {
+      await page.click(`.foot-small a:has-text("${name}")`)
+      await page.waitForSelector(`h1:has-text("${name}")`)
+      const opened = page.url().endsWith(`/${name.toLowerCase()}`)
+      await page.reload({ waitUntil: 'networkidle' })
+      record(
+        `${name} Page Opens and Has Its Own Address`,
+        opened && (await page.textContent('h1')) === `${name}.` && (await page.locator('.policy section').count()) > 0
+      )
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    record(
+      'Zero Horizontal Overflow on 390px Contact',
+      await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)
+    )
+    await page.setViewportSize({ width: 1440, height: 900 })
 
     // 3. Sign Out, Forgot Password Check & Sign In
     await page.click('button:has-text("Sign out")')

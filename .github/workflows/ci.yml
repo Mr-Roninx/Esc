@@ -28,7 +28,7 @@ jobs:
       - run: npm run build
       - run: npm run bench -- --strict
       - run: npm test
-      - run: npm pack --dry-run --workspace=@esc/dictionary --workspace=esc-cli
+      - run: npm pack --dry-run --workspace=esc-engine
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15

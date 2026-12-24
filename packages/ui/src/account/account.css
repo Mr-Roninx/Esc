@@ -38,6 +38,7 @@
 .acct-input button:hover, .acct-links button:hover { text-decoration-thickness: 2px; }
 .acct-input button:hover { text-decoration: underline; }
 .acct-hint { color: var(--quiet); }
+.acct-agree { margin-top: 1rem; }
 .acct-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 2rem; margin-top: 1rem; }
 .acct-links button { min-height: 2.75rem; padding: 0; border: 0; background: none; text-decoration: underline; text-underline-offset: 0.25em; }
 
@@ -46,6 +47,12 @@
 .acct-auth .acct-form { margin-top: 2.5rem; }
 .acct-auth .notice { margin-bottom: -0.75rem; }
 .acct-auth > .wall { width: 100%; max-width: max(20rem, calc(100dvh - 11rem)); margin-inline-start: auto; }
+
+/* Terms, privacy, refunds and contact */
+.policy-parts { display: grid; gap: 2.5rem; margin-top: clamp(2.5rem, 5vw, 4rem); }
+.policy section { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 0.5rem 3rem; }
+.policy p { max-width: 38rem; font-size: 1.25rem; line-height: 1.5; color: var(--quiet); overflow-wrap: anywhere; }
+:is(.policy, .pay-note, .acct-agree) a { color: var(--lime); text-underline-offset: 0.2em; }
 
 /* Payment */
 .pay-form fieldset { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(1.5rem, 4vw, 4rem); margin-top: 2.5rem; }
@@ -84,7 +91,7 @@
 
 @media (max-width: 760px) {
   .acct { min-height: 0; }
-  :is(.acct-auth, .use-columns, .pay-form fieldset) { grid-template-columns: minmax(0, 1fr); }
+  :is(.acct-auth, .use-columns, .pay-form fieldset, .policy section) { grid-template-columns: minmax(0, 1fr); }
   .acct-auth > .wall { order: -1; max-width: none; }
   :is(.acct-auth, .pay-form, .use-wall) .wall { grid-template-columns: repeat(20, minmax(0, 1fr)); }
   .pay-form fieldset { gap: 2.25rem; }

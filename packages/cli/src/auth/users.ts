@@ -472,7 +472,7 @@ export function signupUser(
   projectRoot: string = process.cwd(),
 ): { user: PublicUser; sessionToken: string; expiresAt: string; deviceToken: string } {
   if (process.env.ESC_ALLOW_SIGNUP?.trim().toLowerCase() === 'false') {
-    throw new AuthError(403, 'New sign-ups are closed. Ask your administrator for access.');
+    throw new AuthError(403, 'New sign-ups are closed. Contact support for access.');
   }
   const name = validateName(input.name);
   const email = normalizeEmail(input.email);
@@ -670,7 +670,7 @@ export async function requestPasswordReset(
     try {
       await deliverResetNotification(user, resetUrl, expiresAt);
     } catch {
-      throw new AuthError(502, 'Unable to send password reset email. Try again later or contact your administrator.');
+      throw new AuthError(502, 'The reset email wasn’t sent. Try again later or contact support.');
     }
   }
 
@@ -679,7 +679,7 @@ export async function requestPasswordReset(
     deliveryConfigured,
     message: deliveryConfigured
       ? 'If an account matches that email, password reset instructions have been sent.'
-      : 'Email delivery is not configured on this server. Ask your administrator to run: esc auth reset-password <email>',
+      : 'We can’t email reset links yet. Contact support from your account’s email address to get one.',
   };
 }
 
@@ -764,7 +764,7 @@ export function issuePasswordResetForCli(
   const users = readUsers(projectRoot);
   const user = users.find((u) => u.email === email);
   if (!user) {
-    throw new AuthError(404, `No local account found for ${email}`);
+    throw new AuthError(404, `No account found for ${email}`);
   }
   const { rawToken, resetUrl, expiresAt } = createResetTokenRecord(user.id, originBase, projectRoot);
   return { email: user.email, resetUrl, token: rawToken, expiresAt };
@@ -781,7 +781,7 @@ export function setUserPasswordForCli(
   const users = readUsers(projectRoot);
   const user = users.find((u) => u.email === email);
   if (!user) {
-    throw new AuthError(404, `No local account found for ${email}`);
+    throw new AuthError(404, `No account found for ${email}`);
   }
   const nextHash = hashPassword(validated);
   const updatedUsers = users.map((u) =>
@@ -790,4 +790,32 @@ export function setUserPasswordForCli(
   writePrivateArray(usersFile, updatedUsers);
   revokeAllUserSessions(user.id, projectRoot);
   return { email: user.email };
+}
+
+/** Removes a person's account, sign-ins and keys. Payment history stays, without a name or email. */
+export function deleteAccountForCli(
+  rawEmail: unknown,
+  projectRoot: string = process.cwd(),
+): { email: string } {
+  const email = normalizeEmail(rawEmail);
+  const users = readUsers(projectRoot);
+  const user = users.find((u) => u.email === email);
+  if (!user) {
+    throw new AuthError(404, `No account found for ${email}`);
+  }
+  withKeysLock(projectRoot, () => {
+    const keys = loadKeys(projectRoot);
+    // The key's name holds the email address
+    saveKeys(
+      keys.filter((k) => k.id !== user.billingKeyId && k.name !== `${CUSTOMER_KEY_PREFIX}${user.email}`),
+      projectRoot,
+    );
+  });
+  for (const file of [getSessionsFilePath(projectRoot), getPasswordResetsFilePath(projectRoot)]) {
+    if (!fs.existsSync(file)) continue;
+    writePrivateArray(file, readJsonArray<{ userId: string }>(file).filter((r) => r.userId !== user.id));
+  }
+  // Last, so a failure before this point can be tried again
+  writePrivateArray(getUsersFilePath(projectRoot), users.filter((u) => u.id !== user.id));
+  return { email };
 }

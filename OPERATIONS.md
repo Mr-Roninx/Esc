@@ -15,7 +15,7 @@ npm run lint
 npm run build
 npm test
 npm audit --audit-level=high
-npm pack --dry-run --workspace=@esc/dictionary --workspace=esc-cli
+npm pack --dry-run --workspace=esc-engine
 ```
 
 The GitHub workflow runs build, types, lint, tests, and package checks on Windows

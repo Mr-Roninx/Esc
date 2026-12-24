@@ -3,9 +3,9 @@ import { apiFetch, type BillingPlan, type PlansResponse } from '../api'
 import type { LandingPageProps } from '../LandingPage'
 
 export const PLAN_LINES: Record<BillingPlan['tier'], string> = {
-  free: 'Map, trace and check one project.',
+  free: 'Map, trace and check your code.',
   standard: 'The map updates as you code.',
-  pro: 'Use it across all your projects.',
+  pro: 'Export the map. Track drift and incidents.',
 }
 
 /** Prices come from the server. Null while loading, and stays null if they can't be loaded. */
