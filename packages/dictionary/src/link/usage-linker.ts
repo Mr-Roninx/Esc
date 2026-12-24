@@ -5,9 +5,9 @@ import type { FileNode, SymbolNode } from '../model/node-types'
 import type { JsonlStore } from '../store/jsonl'
 import { CODE_FILE } from './code'
 import { codeCache, findCodeLinks } from './code/code-linker'
-import { readUsages, USAGE_FILE, type FileUsages } from './usages'
+import { readUsages, USAGE_FILE, type FileUsages, type ReExport } from './usages'
 
-const usageCache = (root: string) => new FileCache(root, 'usages', 2, readUsages)
+const usageCache = (root: string) => new FileCache(root, 'usages', 3, readUsages)
 
 type ResolveImport = (source: string, fromFile: string) => string | null
 
@@ -70,19 +70,35 @@ export class UsageLinker {
       return file
     }
 
-    /** Follows re-exports to the file and name where something is really declared. */
-    const declaredAt = (file: string, name: string, seen = new Set<string>()): { file: string; name: string } | null => {
+    type Place = { file: string; name: string }
+
+    /**
+     * Follows re-exports to the file and name where something is really declared.
+     * The name is '*' when it stands for a whole module, as in `export * as util from './util'`.
+     */
+    const declaredAt = (file: string, name: string, seen = new Set<string>()): Place | null => {
       const key = `${file}#${name}`
       if (seen.has(key)) return null
       seen.add(key)
       const exported = files.get(file)?.reExports ?? []
-      const named = exported.find((item) => item.name === name)
-      if (named) {
-        const target = named.from === null ? file : moduleFile(named.from, file)
-        return target ? declaredAt(target, named.imported, seen) : null
-      }
-      if (symbols.has(symbolId(file, name))) return { file, name }
-      for (const item of exported) {
+      const passedOn = findIn(exported, file, name, seen)
+      if (passedOn !== undefined) return passedOn
+      const declared = files.get(file)?.declared
+      if (declared ? declared.includes(name) : symbols.has(symbolId(file, name))) return { file, name }
+      return findInAll(exported, file, name, seen)
+    }
+
+    /** Undefined when the name is not in the list, null when it leads out of the project. */
+    const findIn = (list: ReExport[], file: string, name: string, seen: Set<string>): Place | null | undefined => {
+      const named = list.find((item) => item.name === name && item.name !== '*')
+      if (!named) return undefined
+      const target = named.from === null ? file : moduleFile(named.from, file)
+      if (!target) return null
+      return named.imported === '*' ? { file: target, name: '*' } : declaredAt(target, named.imported, seen)
+    }
+
+    const findInAll = (list: ReExport[], file: string, name: string, seen: Set<string>): Place | null => {
+      for (const item of list) {
         const target = item.name === '*' && item.from !== null ? moduleFile(item.from, file) : null
         const found = target && declaredAt(target, name, seen)
         if (found) return found
@@ -90,18 +106,34 @@ export class UsageLinker {
       return null
     }
 
+    /** Where `z.iso.date` leads, and how many of the names after `z` it took to get there. */
+    const follow = (start: Place | null, path: string[]): { place: Place; steps: number } | null => {
+      let place = start
+      let steps = 0
+      while (place && steps < path.length) {
+        const group: ReExport[] | undefined = files.get(place.file)?.groups[place.name]
+        if (place.name !== '*' && !group) break
+        const seen = new Set<string>()
+        place = group
+          ? (findIn(group, place.file, path[steps], seen) ?? findInAll(group, place.file, path[steps], seen))
+          : declaredAt(place.file, path[steps], seen)
+        steps++
+      }
+      return place && place.name !== '*' ? { place, steps } : null
+    }
+
     /** The files whose classes a file can know about: its imports, and what those pass on. */
     const reachable = (file: string): Set<string> => {
       const found = new Set([file])
-      const follow = (from: string, sources: Array<string | null>) => {
+      const visit = (from: string, sources: Array<string | null>) => {
         for (const source of sources) {
           const target = source && moduleFile(source, from)
           if (!target || found.has(target)) continue
           found.add(target)
-          follow(target, files.get(target)?.reExports.map((item) => item.from) ?? [])
+          visit(target, files.get(target)?.reExports.map((item) => item.from) ?? [])
         }
       }
-      follow(file, files.get(file)?.modules ?? [])
+      visit(file, files.get(file)?.modules ?? [])
       return found
     }
 
@@ -109,41 +141,50 @@ export class UsageLinker {
     for (const [file, { usages }] of files) {
       let nearby: Set<string> | undefined
       for (const usage of usages) {
-        let target: { file: string; name: string } | null
+        const { path = [] } = usage
+        const start = usage.from === null ? file : moduleFile(usage.from, file)
+        const targets: Array<Place & { call: boolean }> = []
         if (usage.owner === '?') {
+          // `z.iso.date()` is a function in a module, not a method
+          if (usage.from !== null && start && follow({ file: start, name: '*' }, path)?.steps === path.length) continue
           // Only certain when a single class this file can see has a method with that name
           nearby ??= reachable(file)
           const owners = [...nearby].filter((other) =>
             Object.values(files.get(other)?.methods ?? {}).some((names) => names.includes(usage.name))
           )
-          target = owners.length === 1 ? { file: owners[0], name: usage.name } : null
-        } else {
-          const start = usage.from === null ? file : moduleFile(usage.from, file)
-          target = start ? declaredAt(start, usage.owner ?? usage.name) : null
-          if (target && usage.owner) {
-            const known = files.get(target.file)?.methods[target.name]?.includes(usage.name)
-            target = known ? { file: target.file, name: usage.name } : null
+          if (owners.length === 1) targets.push({ file: owners[0], name: usage.name, call: usage.call })
+        } else if (start && usage.owner) {
+          const owner = declaredAt(start, usage.owner)
+          if (owner && files.get(owner.file)?.methods[owner.name]?.includes(usage.name)) {
+            targets.push({ file: owner.file, name: usage.name, call: usage.call })
           }
+        } else if (start) {
+          const first = declaredAt(start, usage.name)
+          const last = follow(first, path)
+          if (last) targets.push({ ...last.place, call: usage.call && last.steps === path.length })
+          // A group is used too, not only what was read from it
+          if (first && first.name !== '*' && last && last.steps > 0) targets.push({ ...first, call: false })
         }
-        if (!target || !symbols.has(symbolId(target.file, target.name))) continue
 
         const caller = usage.by && symbolId(file, usage.by)
         const from = caller && symbols.has(caller) ? caller : `file:${file}`
-        const to = symbolId(target.file, target.name)
-        if (from === to) continue
-        const pair = `${from}\0${to}`
-        const known = links.get(pair)
-        if (known && (known.kind === 'calls' || !usage.call)) continue
-        links.set(pair, {
-          from,
-          to,
-          kind: usage.call ? 'calls' : 'depends_on',
-          source: 'derived',
-          resolved: true,
-          evidence: [
-            { kind: 'static', file, line_start: usage.line, line_end: usage.line, parser: 'typescript', provenance: 'parsed' },
-          ],
-        })
+        for (const { call, ...target } of targets) {
+          const to = symbolId(target.file, target.name)
+          if (from === to || !symbols.has(to)) continue
+          const pair = `${from}\0${to}`
+          const known = links.get(pair)
+          if (known && (known.kind === 'calls' || !call)) continue
+          links.set(pair, {
+            from,
+            to,
+            kind: call ? 'calls' : 'depends_on',
+            source: 'derived',
+            resolved: true,
+            evidence: [
+              { kind: 'static', file, line_start: usage.line, line_end: usage.line, parser: 'typescript', provenance: 'parsed' },
+            ],
+          })
+        }
       }
     }
     return [...links.values()]

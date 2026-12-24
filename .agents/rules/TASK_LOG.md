@@ -135,4 +135,11 @@
 - Changed: New `api/reset-email.ts`, a Vercel function that sends reset links through Gmail. `packages/cli/src/auth/users.ts` signs its requests with `ESC_AUTH_RESET_WEBHOOK_SECRET` and logs why an email failed. New settings `GMAIL_USER` and `GMAIL_APP_PASSWORD` (Vercel only). Privacy page names Google for emails. Docs, `render.yaml`, `.env.example` updated. Tests in `tests/regressions/reset-email.test.ts` and `tests/auth-endpoints.test.ts`.
 - Why: Customers who forgot their password had to write to support. Render's free servers block Gmail's ports 465 and 587, Vercel doesn't.
 - Verified: Build, typecheck and lint pass. Vitest: 538 passed, 13 skipped (no database), 2 speed limits missed while everything ran at once; that file passes alone. The function builds and answers on a private Vercel preview.
-- Not done / risks: No real email sent yet; that needs the app password. Rollback: empty `ESC_AUTH_RESET_WEBHOOK_URL` on Render.
+- Not done / risks: Live since 2026-12-24: a real reset email arrived and the reset worked. Changing the sender's Google password cancels its app password and stops the emails. Rollback: empty `ESC_AUTH_RESET_WEBHOOK_URL` on Render.
+
+## 2026-12-24 | Core: missed links, and related words on the command line
+- Request: Fix the findings of the comparison with Archify and Graphify.
+- Changed: `packages/dictionary/src/link/{usages,usage-linker}.ts` follow names reached through grouped exports (`z.iso.date()`, `export * as util`, `{ ...schemas }`), `import().then()`, `import('x').Type` and modules picked at run time. An exported function is no longer hidden by a method with the same name, and methods of Node values such as `createHash().update()` are not matched to project classes. `esc query`, `esc context` and `esc brief` accept `--related`; `esc query` suggests it, and the AGENTS.md written by `esc init` explains it. Tests in `tests/regressions/{impact-links,search}.test.ts`.
+- Why: On zod, Esc missed 15% of the files that use a function. Only agent tools could send related words.
+- Verified: Against the TypeScript compiler, files found: zod 84.9% to 100%, this project 99.5% to 100%. Build and lint pass. Vitest: 544 passed, 13 skipped.
+- Not done / risks: zod guided the link fix, so a project not seen before may score lower. A new search ranking helped on 100 known questions but not on 44 new ones, so it was not kept. Plain questions without related words are as weak as before. The first sync after upgrading reads every file once. Rollback: revert the change, then run `esc rebuild`.

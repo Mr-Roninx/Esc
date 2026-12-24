@@ -4,6 +4,13 @@ import { requireProject } from '../config'
 interface QueryOptions {
   budget?: number
   depth?: number
+  related?: string[]
+}
+
+/** The words given with --related: `--related "lock, mutex"`. */
+export function relatedWordsFrom(value: unknown): string[] {
+  if (typeof value !== 'string') return []
+  return value.split(',').map((word) => word.trim().slice(0, 60)).filter(Boolean).slice(0, 20)
 }
 
 export function cmdQuery(text: string, options: QueryOptions): void {
@@ -21,7 +28,7 @@ export function cmdQuery(text: string, options: QueryOptions): void {
     return
   }
 
-  const hits = new GraphSearch(projectRoot, store).search(text, Math.max(1, Math.floor(budget / 50)))
+  const hits = new GraphSearch(projectRoot, store).search(text, Math.max(1, Math.floor(budget / 50)), options.related)
 
   // Expand along edges to requested depth
   const edgeMap = new Map<string, { from: string; to: string; kind: string }[]>()
@@ -78,6 +85,7 @@ export function cmdQuery(text: string, options: QueryOptions): void {
 
   lines.push('')
   lines.push(`Estimated tokens: ${tokenCount}/${budget}`)
+  if (!options.related?.length) lines.push('Not what you need? Add words the code may use: --related "word, word"')
 
   console.log(lines.join('\n'))
 }

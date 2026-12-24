@@ -75,6 +75,68 @@ export const unrelated = () => 1`,
     ])
   })
 
+  it('follows names reached through a group of exports', async () => {
+    await sync({
+      'src/strings.ts': 'export const text = () => 1\nexport const trim = () => 2\nexport class Box { pick() {} }',
+      'src/dates.ts': 'export const day = () => 3',
+      'src/util.ts': 'export const pick = () => 4',
+      'src/core.ts': "export * as util from './util'\nexport * from './strings'",
+      'src/all.ts': "export * from './strings'\nexport * as dates from './dates'\nexport * as core from './core'",
+      'src/index.ts': "import * as z from './all'\nexport * from './all'\nexport { z, z as default }",
+      'src/named.ts': "import { z } from './index'\nexport const named = () => [z.text(), z.dates.day(), z.core.util.pick()]",
+      'src/standard.ts': "import z from './index'\nexport const standard = () => z.text()",
+      'src/direct.ts': "import { dates } from './index'\nexport const direct = () => dates.day()",
+      'src/typed.ts': "import * as core from './core'\nexport type Typed = ReturnType<typeof core.util.pick>",
+      'src/local.ts': `import * as strings from './strings'
+import * as inner from './dates'
+const z = { ...strings, dates: inner }
+export const local = () => [z.trim(), z.dates.day()]`,
+      'src/shadowed.ts': "import { z } from './index'\nexport const shadowed = (z: any) => z.text()",
+    })
+    expect(affected('symbol:src/strings.ts#text')).toEqual(['1 symbol:src/named.ts#named', '1 symbol:src/standard.ts#standard'])
+    expect(affected('symbol:src/dates.ts#day')).toEqual([
+      '1 symbol:src/direct.ts#direct',
+      '1 symbol:src/local.ts#local',
+      '1 symbol:src/named.ts#named',
+    ])
+    expect(affected('symbol:src/util.ts#pick')).toEqual(['1 symbol:src/named.ts#named', '1 symbol:src/typed.ts#Typed'])
+    expect(affected('symbol:src/strings.ts#trim')).toEqual(['1 symbol:src/local.ts#local'])
+  })
+
+  it('follows modules loaded inside an expression', async () => {
+    await sync({
+      'src/keys.ts': 'export const loadKeys = () => 1\nexport const saveKeys = () => 2\nexport class Keys {}',
+      'src/then.ts': "export const later = () => import('./keys').then(({ loadKeys }) => loadKeys())",
+      'src/whole.ts': "export const whole = () => import('./keys').then((keys) => keys.loadKeys())",
+      'src/inline.ts': "export const inline = async () => (await import('./keys')).saveKeys()",
+      'src/type.ts': "export interface Uses { keys: import('./keys').Keys }",
+      'src/library.ts': `const library = process.env.X ? {} : await import('./keys')
+export const { saveKeys } = library`,
+      'src/reader.ts': "import { saveKeys } from './library'\nexport const reader = () => saveKeys()",
+    })
+    expect(affected('symbol:src/keys.ts#loadKeys')).toEqual(['1 symbol:src/then.ts#later', '1 symbol:src/whole.ts#whole'])
+    expect(affected('symbol:src/keys.ts#saveKeys')).toContain('1 symbol:src/inline.ts#inline')
+    expect(affected('symbol:src/keys.ts#saveKeys').some((id) => id.startsWith('1 ') && id.includes('src/library.ts'))).toBe(true)
+    expect(affected('symbol:src/keys.ts#Keys')).toEqual(['1 symbol:src/type.ts#Uses'])
+  })
+
+  it('tells an exported function from a method with the same name, and from the methods of Node itself', async () => {
+    await sync({
+      'src/box.ts': 'export class Box { meta() { return 1 } update() { return 2 } }',
+      'src/api.ts': 'export function meta() { return 3 }',
+      'src/index.ts': "export * from './box'\nexport * from './api'",
+      'src/use.ts': "import * as core from './index'\nexport const use = () => core.meta()",
+      'src/hash.ts': `import { createHash } from 'crypto'
+import { Box } from './box'
+export const hashed = () => createHash('sha256').update('x')
+export const kept = () => { const hash = createHash('md5'); return hash.update('x') }
+export const make = () => new Box()`,
+    })
+    expect(affected('symbol:src/api.ts#meta')).toEqual(['1 symbol:src/use.ts#use'])
+    expect(affected('symbol:src/box.ts#meta')).toEqual([])
+    expect(affected('symbol:src/box.ts#update')).toEqual([])
+  })
+
   it('reaches the route a function handles, and not the others in the file', async () => {
     await sync({
       'src/total.ts': 'export const total = () => 1',

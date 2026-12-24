@@ -1,3 +1,4 @@
+import { isBuiltin } from 'module'
 import ts from 'typescript'
 
 /** One place where code uses a name declared at the top of this file or imported from another. */
@@ -6,8 +7,10 @@ export interface Usage {
   by: string | null
   /** The import it came from, or null when it is declared in this file. */
   from: string | null
-  /** The name in the file that declares it. */
+  /** The name in the file that declares it, or '*' for the module as a whole. */
   name: string
+  /** What was read from that name: `z.iso.date` is name `z` with path `iso`, `date`. */
+  path?: string[]
   /** For a method: the class it belongs to. '?' when the class could not be told from the code. */
   owner?: string
   call: boolean
@@ -27,6 +30,10 @@ export interface FileUsages {
   /** Every module this file names, including type-only imports. */
   modules: string[]
   methods: Record<string, string[]>
+  /** Everything declared at the top of the file. */
+  declared: string[]
+  /** Objects that pass on whole modules, such as `const z = { ...schemas, iso }`. */
+  groups: Record<string, ReExport[]>
 }
 
 /** Where a name visible in some scope comes from. A plain local variable has neither. */
@@ -36,6 +43,8 @@ interface Binding {
   topLevel?: boolean
   /** The class of the value, when the code says so. */
   type?: string
+  /** The code that made the value. */
+  made?: ts.Expression
 }
 type Scope = Map<string, Binding>
 
@@ -73,6 +82,7 @@ export function readUsages(filePath: string, content: string): FileUsages {
   const reExports: ReExport[] = []
   const modules = new Set<string>()
   const methods: Record<string, string[]> = {}
+  const groups: Record<string, ReExport[]> = Object.create(null)
   const scopes = new Map<ts.Node, Scope>()
   const top: Scope = new Map()
   scopes.set(source, top)
@@ -86,6 +96,7 @@ export function readUsages(filePath: string, content: string): FileUsages {
     while (value && (ts.isAwaitExpression(value) || ts.isParenthesizedExpression(value) || ts.isAsExpression(value))) {
       value = value.expression
     }
+    if (value && ts.isConditionalExpression(value)) return loadedModule(value.whenTrue) ?? loadedModule(value.whenFalse)
     if (!value || !ts.isCallExpression(value)) return undefined
     const loads =
       value.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -122,9 +133,23 @@ export function readUsages(filePath: string, content: string): FileUsages {
     }
   }
 
+  /** True for `createHash('md5')`, `spawn(...).stdout` and other values that come from a Node module. */
+  const isNative = (value: ts.Expression | undefined, depth = 0): boolean => {
+    let root = value
+    while (root && (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root) || ts.isAwaitExpression(root))) {
+      root = root.expression
+    }
+    if (!root || !ts.isIdentifier(root) || depth > 5) return false
+    const binding = lookUp(root.text, root)
+    return binding?.module ? isBuiltin(binding.module) : isNative(binding?.made, depth + 1)
+  }
+
   const declareVariables = (scope: Scope, list: ts.VariableDeclarationList, topLevel: boolean) => {
     for (const item of list.declarations) {
-      declare(scope, item.name, { topLevel, type: typeName(item.type, item.initializer) }, loadedModule(item.initializer))
+      const binding = { topLevel, type: typeName(item.type, item.initializer), made: item.initializer }
+      const given = item.initializer && ts.isIdentifier(item.initializer) ? scope.get(item.initializer.text) : undefined
+      const passedOn = given?.imported === '*' && !ts.isIdentifier(item.name) ? given.module : undefined
+      declare(scope, item.name, binding, loadedModule(item.initializer) ?? passedOn)
     }
   }
 
@@ -160,6 +185,25 @@ export function readUsages(filePath: string, content: string): FileUsages {
     }
   }
 
+  /** The modules an object passes on, as if the object re-exported them. */
+  const readGroup = (value: ts.Expression | undefined): ReExport[] => {
+    while (value && (ts.isAsExpression(value) || ts.isSatisfiesExpression(value))) value = value.expression
+    if (!value || !ts.isObjectLiteralExpression(value)) return []
+    return value.properties.flatMap((property) => {
+      const given = ts.isShorthandPropertyAssignment(property)
+        ? property.name
+        : ts.isSpreadAssignment(property)
+          ? property.expression
+          : ts.isPropertyAssignment(property)
+            ? property.initializer
+            : undefined
+      const binding = given && ts.isIdentifier(given) ? top.get(given.text) : undefined
+      if (!binding?.module || binding.imported !== '*') return []
+      const name = ts.isSpreadAssignment(property) ? '*' : (property.name as ts.Identifier).text
+      return name ? [{ name, from: binding.module, imported: '*' }] : []
+    })
+  }
+
   const readExports = () => {
     for (const statement of source.statements) {
       if (ts.isExportDeclaration(statement)) {
@@ -167,6 +211,8 @@ export function readUsages(filePath: string, content: string): FileUsages {
         if (module) modules.add(module)
         if (!statement.exportClause) {
           if (module) reExports.push({ name: '*', from: module, imported: '*' })
+        } else if (ts.isNamespaceExport(statement.exportClause)) {
+          if (module) reExports.push({ name: statement.exportClause.name.text, from: module, imported: '*' })
         } else if (ts.isNamedExports(statement.exportClause)) {
           for (const element of statement.exportClause.elements) {
             const local = (element.propertyName ?? element.name).text
@@ -196,9 +242,19 @@ export function readUsages(filePath: string, content: string): FileUsages {
     if (known) return known
     const scope: Scope = new Map()
     if (ts.isFunctionLike(node)) {
-      for (const parameter of node.parameters) {
-        declare(scope, parameter.name, { type: typeName(parameter.type, parameter.initializer) })
-      }
+      // import('./x').then((x) => ...)
+      const call = node.parent
+      const loaded =
+        ts.isCallExpression(call) &&
+        call.arguments[0] === node &&
+        ts.isPropertyAccessExpression(call.expression) &&
+        call.expression.name.text === 'then'
+          ? loadedModule(call.expression.expression)
+          : undefined
+      node.parameters.forEach((parameter, index) => {
+        const binding = { type: typeName(parameter.type, parameter.initializer) }
+        declare(scope, parameter.name, binding, index === 0 ? loaded : undefined)
+      })
       for (const parameter of node.typeParameters ?? []) scope.set(parameter.name.text, {})
       if (ts.isFunctionExpression(node) && node.name) scope.set(node.name.text, {})
     } else if (ts.isClassLike(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
@@ -253,7 +309,7 @@ export function readUsages(filePath: string, content: string): FileUsages {
 
   const add = (at: ts.Node, by: string | null, target: Omit<Usage, 'by' | 'call' | 'line'>, call: boolean) => {
     if (target.from === null && target.name === by) return // Recursion
-    const key = [by, target.from, target.owner, target.name].join('\0')
+    const key = [by, target.from, target.owner, target.name, ...(target.path ?? [])].join('\0')
     const known = usages.get(key)
     if (known) {
       known.call ||= call
@@ -263,10 +319,40 @@ export function readUsages(filePath: string, content: string): FileUsages {
     }
   }
 
+  /** The names read one after another from a value: `z.iso.date()` reads `iso` and `date` from `z`. */
+  const readFrom = (value: ts.Node): { path: string[]; called: boolean } => {
+    const path: string[] = []
+    let end = value
+    for (;;) {
+      const parent = end.parent
+      if (ts.isPropertyAccessExpression(parent) && parent.expression === end) path.push(parent.name.text)
+      else if (ts.isQualifiedName(parent) && parent.left === end) path.push(parent.right.text)
+      else break
+      end = parent
+    }
+    const { parent } = end
+    return { path, called: (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === end }
+  }
+
+  const useModule = (at: ts.Node, by: string | null, from: string, [name, ...path]: string[], call: boolean) => {
+    if (name) add(at, by, { from, name, ...(path.length > 0 && { path }) }, call)
+  }
+
+  /** For `z.iso.date()`: the module `z` came from, in case `date` is a function there and not a method. */
+  const viaModule = (receiver: ts.Expression): Pick<Usage, 'from' | 'path'> => {
+    let root = receiver
+    while (ts.isPropertyAccessExpression(root)) root = root.expression
+    const binding = root !== receiver && ts.isIdentifier(root) ? lookUp(root.text, root) : undefined
+    if (!binding?.module) return { from: null }
+    const { path } = readFrom(root)
+    return { from: binding.module, path: binding.imported === '*' ? path : [binding.imported!, ...path] }
+  }
+
   const useMethod = (node: ts.PropertyAccessExpression, by: string | null) => {
     const name = node.name.text
     const receiver = node.expression
     let owner: string | undefined
+    if (loadedModule(receiver)) return // Handled as a use of that module
     if (receiver.kind === ts.SyntaxKind.ThisKeyword) {
       const inside = enclosingClass(node)?.name?.text
       if (inside) add(node, by, { from: null, name, owner: inside }, true)
@@ -287,8 +373,8 @@ export function readUsages(filePath: string, content: string): FileUsages {
     const type = owner ? lookUp(owner, node) : undefined
     if (owner && type && (type.module || type.topLevel)) {
       add(node, by, { from: type.module ?? null, name, owner: type.imported ?? owner }, true)
-    } else if (!BUILT_IN_METHODS.has(name)) {
-      add(node, by, { from: null, name, owner: '?' }, true)
+    } else if (!BUILT_IN_METHODS.has(name) && !isNative(receiver)) {
+      add(node, by, { ...viaModule(receiver), name, owner: '?' }, true)
     }
   }
 
@@ -308,36 +394,50 @@ export function readUsages(filePath: string, content: string): FileUsages {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return
     if (ts.isCallExpression(node)) {
       const module = loadedModule(node)
-      if (module) modules.add(module)
+      if (module) {
+        modules.add(module)
+        let value: ts.Node = node
+        while (ts.isAwaitExpression(value.parent) || ts.isParenthesizedExpression(value.parent) || ts.isAsExpression(value.parent)) {
+          value = value.parent
+        }
+        const { path, called } = readFrom(value)
+        useModule(node, by, module, path, called)
+      }
       if (ts.isPropertyAccessExpression(node.expression)) useMethod(node.expression, by)
+    }
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      const module = ts.isStringLiteral(node.argument.literal) ? node.argument.literal.text : undefined
+      if (module) {
+        modules.add(module)
+        useModule(node, by, module, node.qualifier?.getText(source).split('.') ?? [], false)
+      }
+    }
+    // `const { a } = await import('./x')` uses `a`, even when it only passes it on
+    if (ts.isBindingElement(node) && ts.isVariableDeclaration(node.parent.parent) && ts.isIdentifier(node.name)) {
+      const binding = lookUp(node.name.text, node)
+      if (binding?.module) useModule(node, by, binding.module, [binding.imported!], false)
     }
     if (ts.isIdentifier(node) && !isOnlyAName(node)) {
       const binding = lookUp(node.text, node)
-      const parent = node.parent
-      const called = (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node
-      if (binding?.imported === '*') {
-        const member =
-          ts.isPropertyAccessExpression(parent) && parent.expression === node
-            ? parent.name.text
-            : ts.isQualifiedName(parent) && parent.left === node
-              ? parent.right.text
-              : undefined
-        if (member) {
-          const memberCalled = ts.isCallExpression(parent.parent) && parent.parent.expression === parent
-          add(node, by, { from: binding.module!, name: member }, memberCalled)
-        }
-      } else if (binding?.module) {
-        add(node, by, { from: binding.module, name: binding.imported! }, called)
+      const { path, called } = readFrom(node)
+      if (binding?.module) {
+        useModule(node, by, binding.module, binding.imported === '*' ? path : [binding.imported!, ...path], called)
       } else if (binding?.topLevel) {
-        add(node, by, { from: null, name: node.text }, called)
+        const inGroup = groups[node.text] && path.length > 0
+        add(node, by, { from: null, name: node.text, ...(inGroup && { path }) }, called && (inGroup || path.length === 0))
       }
     }
     ts.forEachChild(node, (child) => visit(child, by))
   }
 
   for (const statement of source.statements) if (ts.isImportDeclaration(statement)) readImport(statement)
+  const imported = new Set(top.keys())
   declareStatements(top, source.statements, true)
   readExports()
+  for (const [name, { made }] of top) {
+    const group = readGroup(made)
+    if (group.length > 0) groups[name] = group
+  }
 
   for (const statement of source.statements) {
     if (ts.isVariableStatement(statement)) {
@@ -358,5 +458,6 @@ export function readUsages(filePath: string, content: string): FileUsages {
       visit(statement, name && ts.isIdentifier(name) ? name.text : null)
     }
   }
-  return { usages: [...usages.values()], reExports, modules: [...modules], methods }
+  const declared = [...top.keys()].filter((name) => !imported.has(name))
+  return { usages: [...usages.values()], reExports, modules: [...modules], methods, declared, groups }
 }

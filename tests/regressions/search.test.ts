@@ -6,6 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { GraphSearch, isMapCurrent } from '@esc/dictionary'
 import { cmdBrief } from '../../packages/cli/src/commands/brief'
 import { cmdQuery } from '../../packages/cli/src/commands/query'
+import { createDefaultDispatcher } from '../../packages/cli/src/interface'
 import { cmdSync } from '../../packages/cli/src/commands/sync'
 import { cmdUpdate } from '../../packages/cli/src/commands/update'
 import { createMcpServer } from '../../packages/cli/src/mcp'
@@ -100,6 +101,23 @@ describe('search', () => {
     expect(find('corrupt')).toEqual([])
     const ids = new GraphSearch(root).search('corrupt', 40, ['damaged']).map((hit) => hit.item.id)
     expect(ids[0]).toBe('file:src/keys.ts')
+  })
+
+  it('takes related words on the command line, and says so when none were given', async () => {
+    const run = async (...args: string[]) => {
+      output = []
+      await createDefaultDispatcher().dispatch(args, { projectRoot: root })
+      return output.join('\n')
+    }
+    expect(await run('query', 'corrupt')).toContain('--related')
+    for (const command of ['query', 'context', 'brief']) {
+      // With no match context lists the first items of the project, marked as a fallback
+      const match = command === 'context' ? 'match:damag' : 'src/keys.ts'
+      expect(await run(command, 'corrupt'), command).not.toContain(match)
+      const found = await run(command, 'corrupt', '--related', 'broken, damaged')
+      expect(found, command).toContain(match)
+      expect(found, command).not.toContain('--related')
+    }
   })
 
   it('counts the words of the question more than related ones', () => {

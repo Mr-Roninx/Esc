@@ -6,6 +6,7 @@ export interface ContextOptions {
   task?: string
   budget?: number
   json?: boolean
+  related?: string[]
 }
 
 export async function cmdContext(options: ContextOptions = {}) {
@@ -18,6 +19,7 @@ export async function cmdContext(options: ContextOptions = {}) {
     const retriever = new TaskAwareRetriever(root, store, db)
     const envelope = retriever.retrieve(options.task, {
       budget: options.budget ?? 2000,
+      related: options.related,
     })
 
     if (options.json) {

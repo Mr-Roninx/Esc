@@ -376,17 +376,19 @@ export function createDefaultDispatcher(): CliDispatcher {
     name: 'query',
     category: 'analysis',
     summary: 'Search the graph within a token budget using BM25',
-    usage: 'esc query "<text>" [--budget <n>] [--depth <n>]',
+    usage: 'esc query "<text>" [--related "<words>"] [--budget <n>] [--depth <n>]',
     options: [
       { name: 'budget', type: 'number', description: 'Token budget limit' },
       { name: 'depth', type: 'number', description: 'Graph neighbor traversal depth' },
+      { name: 'related', type: 'string', description: 'Other words the code may use, separated by commas' },
     ],
-    examples: ['esc query "ChangeJournal" --budget 1000'],
+    examples: ['esc query "ChangeJournal" --budget 1000', 'esc query "only one at a time" --related "lock, mutex"'],
     handler: async (args, opts) => {
-      const { cmdQuery } = await import('../commands/query');
+      const { cmdQuery, relatedWordsFrom } = await import('../commands/query');
       await cmdQuery(args.join(' '), {
         budget: Number(opts.budget ?? 2000),
         depth: Number(opts.depth ?? 1),
+        related: relatedWordsFrom(opts.related),
       });
     },
   });
@@ -420,9 +422,10 @@ export function createDefaultDispatcher(): CliDispatcher {
     name: 'context',
     category: 'agent',
     summary: 'Generate token-budgeted context cards for the current task',
-    usage: 'esc context [task] [--task <text>] [--budget <n>] [--json] [--no-llm]',
+    usage: 'esc context [task] [--task <text>] [--related "<words>"] [--budget <n>] [--json] [--no-llm]',
     options: [
       { name: 'task', type: 'string', description: 'Task description to generate context for' },
+      { name: 'related', type: 'string', description: 'Other words the code may use, separated by commas' },
       { name: 'budget', type: 'number', description: 'Token budget (default: 2000)' },
       { name: 'json', type: 'boolean', description: 'Output JSON envelope' },
       { name: 'no-llm', type: 'boolean', description: 'Disable LLM calls' },
@@ -433,9 +436,11 @@ export function createDefaultDispatcher(): CliDispatcher {
         ? opts.task.trim()
         : args.join(' ').trim()
       const { cmdContext } = await import('../commands/context');
+      const { relatedWordsFrom } = await import('../commands/query');
       await cmdContext({
         'no-llm': Boolean(opts['no-llm']),
         task: taskArg || undefined,
+        related: relatedWordsFrom(opts.related),
         budget: opts.budget !== undefined ? Number(opts.budget) : undefined,
         json: Boolean(opts.json),
       });
@@ -446,15 +451,18 @@ export function createDefaultDispatcher(): CliDispatcher {
     name: 'brief',
     category: 'agent',
     summary: 'Generate a task brief with L0-L3 complexity classification',
-    usage: 'esc brief "<goal>" [--no-llm]',
+    usage: 'esc brief "<goal>" [--related "<words>"] [--no-llm]',
     options: [
+      { name: 'related', type: 'string', description: 'Other words the code may use, separated by commas' },
       { name: 'no-llm', type: 'boolean', description: 'Disable LLM calls' },
     ],
     examples: ['esc brief "Add rate limiting to REST server"'],
     handler: async (args, opts) => {
       const { cmdBrief } = await import('../commands/brief');
+      const { relatedWordsFrom } = await import('../commands/query');
       await cmdBrief({
         goal: args.join(' '),
+        related: relatedWordsFrom(opts.related),
         'no-llm': Boolean(opts['no-llm']),
       });
     },

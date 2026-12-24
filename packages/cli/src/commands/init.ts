@@ -70,6 +70,7 @@ This project uses Esc for deterministic knowledge management and codebase unders
 - \`esc status\` - Show project status and health
 - \`esc doctor\` - Run health checks
 - \`esc rebuild\` - Recreate derived data from code and ledger
+- \`esc query "<question>" --related "<words>"\` - Find code. Always add 3 to 6 other words the code may use, such as "lock, mutex"
 - \`esc brief <goal>\` - Generate a brief for a task goal
 - \`esc context\` - Generate context cards for the current task
 - \`esc job\` - Multi-agent job coordination and claims
