@@ -365,6 +365,8 @@ function postJsonRequest(
     }
 
     const body = JSON.stringify(payload);
+    // Lets the receiver check that the request really comes from this server.
+    const secret = process.env.ESC_AUTH_RESET_WEBHOOK_SECRET?.trim();
     const transport = parsed.protocol === 'http:' ? http : https;
     const req = transport.request(
       {
@@ -375,6 +377,9 @@ function postJsonRequest(
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(body),
+          ...(secret && {
+            'X-Esc-Signature': crypto.createHmac('sha256', secret).update(body).digest('hex'),
+          }),
         },
       },
       (res) => {
@@ -669,7 +674,8 @@ export async function requestPasswordReset(
     const { resetUrl, expiresAt } = createResetTokenRecord(user.id, input.originBase, projectRoot);
     try {
       await deliverResetNotification(user, resetUrl, expiresAt);
-    } catch {
+    } catch (error) {
+      console.error(`[esc auth] ${error instanceof Error ? error.message : String(error)}`);
       throw new AuthError(502, 'The reset email wasn’t sent. Try again later or contact support.');
     }
   }

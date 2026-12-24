@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as http from 'http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEscServer, type ServeHandle } from '../packages/cli/src/commands/serve';
@@ -305,11 +306,16 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
 
   it('supports single-use password reset webhook delivery, CLI reset tokens, session revocation, and password changes', async () => {
     const receivedPayloads: Array<{ email: string; resetUrl: string }> = [];
+    const signatures: unknown[][] = [];
     const webhookServer = http.createServer((req, res) => {
       let body = '';
       req.on('data', (chunk) => (body += chunk));
       req.on('end', () => {
         receivedPayloads.push(JSON.parse(body));
+        signatures.push([
+          req.headers['x-esc-signature'],
+          crypto.createHmac('sha256', 'test-reset-secret').update(body).digest('hex'),
+        ]);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end('{"ok":true}');
       });
@@ -317,6 +323,7 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
     await new Promise<void>((resolve) => webhookServer.listen(0, '127.0.0.1', () => resolve()));
     const webhookPort = (webhookServer.address() as any).port;
     process.env.ESC_AUTH_RESET_WEBHOOK_URL = `http://127.0.0.1:${webhookPort}/reset-hook`;
+    process.env.ESC_AUTH_RESET_WEBHOOK_SECRET = 'test-reset-secret';
 
     try {
       const { root: tmpRoot, baseUrl } = await start();
@@ -353,6 +360,8 @@ describe('Commercial account auth, scoped billing, and launch hardening', () => 
       const forgotBodyText = await forgotRes.text();
       expect(forgotBodyText).not.toContain('esc_rst_');
       expect(receivedPayloads).toHaveLength(1);
+
+      expect(signatures[0][0]).toBe(signatures[0][1]);
 
       const deliveredUrl = new URL(receivedPayloads[0].resetUrl);
       const resetToken = deliveredUrl.searchParams.get('token')!;

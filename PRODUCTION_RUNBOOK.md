@@ -60,7 +60,8 @@ RAZORPAY_WEBHOOK_SECRET=whsec_zzzzzzzzzzzzzzzzzzzzzzzz
 # -------------------------------------------------------------
 # Optional Password Reset Mailer (or use CLI: esc auth reset-password)
 # -------------------------------------------------------------
-ESC_AUTH_RESET_WEBHOOK_URL=https://mailer.example.com/reset
+ESC_AUTH_RESET_WEBHOOK_URL=https://esc-engine.vercel.app/api/reset-email
+ESC_AUTH_RESET_WEBHOOK_SECRET=<random secret, the same value in Vercel>
 
 # -------------------------------------------------------------
 # Strict API Key Security
@@ -77,6 +78,7 @@ docker compose up -d --build
 
 ### Account Recovery & Password Reset
 - Web users can request a 15-minute reset link on `/forgot-password` (sent through `ESC_AUTH_RESET_WEBHOOK_URL`) and complete recovery at `/reset-password?token=...`.
+- On the live site, `api/reset-email.ts` runs on Vercel and sends the email through Gmail, because Render's free servers can't reach email ports. It needs `GMAIL_USER`, `GMAIL_APP_PASSWORD` and `ESC_AUTH_RESET_WEBHOOK_SECRET` in Vercel. To turn reset emails off, empty `ESC_AUTH_RESET_WEBHOOK_URL` on Render.
 - Self-hosted operators without an email provider can issue a one-time reset token or set a new password directly via CLI:
 ```bash
 esc auth reset-password user@example.com

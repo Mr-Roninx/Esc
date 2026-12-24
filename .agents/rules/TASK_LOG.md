@@ -129,3 +129,10 @@
 - Why: The docs told customers to install `esc-cli`, which is another person's npm package. The website had no install step. The terms promised renewals and a billing portal that don't exist, and Pro promised device sync and pull request checks that don't exist.
 - Verified: Typecheck, lint and build pass. Vitest: 542 passed, 1 skipped (with a local Postgres). 26/26 browser checks. The release file was installed into an empty folder and run. The Docker image builds and answers.
 - Not done / risks: Not deployed. The Vercel build itself is untested. The legal texts were not checked by a lawyer. Esc shares its Razorpay account with another app, so messages that are not about Esc are now accepted and ignored; `refund.processed` is already on there. Rollback: revert the commit.
+
+## 2026-12-24 | Reset emails through Gmail
+- Request: Set up a free email service with Google's SMTP.
+- Changed: New `api/reset-email.ts`, a Vercel function that sends reset links through Gmail. `packages/cli/src/auth/users.ts` signs its requests with `ESC_AUTH_RESET_WEBHOOK_SECRET` and logs why an email failed. New settings `GMAIL_USER` and `GMAIL_APP_PASSWORD` (Vercel only). Privacy page names Google for emails. Docs, `render.yaml`, `.env.example` updated. Tests in `tests/regressions/reset-email.test.ts` and `tests/auth-endpoints.test.ts`.
+- Why: Customers who forgot their password had to write to support. Render's free servers block Gmail's ports 465 and 587, Vercel doesn't.
+- Verified: Build, typecheck and lint pass. Vitest: 538 passed, 13 skipped (no database), 2 speed limits missed while everything ran at once; that file passes alone. The function builds and answers on a private Vercel preview.
+- Not done / risks: No real email sent yet; that needs the app password. Rollback: empty `ESC_AUTH_RESET_WEBHOOK_URL` on Render.

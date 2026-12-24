@@ -356,7 +356,7 @@ Release builds check plans with the website set in `ESC_ACCOUNT_URL` at build ti
 
 ### 🔑 Password Reset Delivery Options
 
-- **Automated Email (Web):** Set `ESC_AUTH_RESET_WEBHOOK_URL` to an HTTPS address that sends the email. Raw tokens are **never** leaked over HTTP responses.
+- **Automated Email (Web):** Set `ESC_AUTH_RESET_WEBHOOK_URL` to an HTTPS address that sends the email, such as `api/reset-email.ts` (Gmail, runs on Vercel). `ESC_AUTH_RESET_WEBHOOK_SECRET` signs the requests. Raw tokens are **never** leaked over HTTP responses.
 - **Offline / Self-Hosted CLI Recovery (Admin):**
   ```bash
   # Generate a 15-minute one-time reset link & token

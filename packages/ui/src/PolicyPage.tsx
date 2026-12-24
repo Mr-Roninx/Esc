@@ -29,7 +29,7 @@ const PAGES: Record<PolicyRoute, { title: string; parts: [string, ReactNode][] }
       ['Your code', 'It stays on your computer. We never receive your code, file names or project names.'],
       ['What we keep', 'Your name, email, a scrambled password, your sign-ins, your plan and payments, and which Esc commands you ran and how often.'],
       ['Why', 'To sign you in, run your plan, count your actions and help you. We don’t sell it or show ads.'],
-      ['Who helps us', 'Vercel and Render run the website, Neon stores accounts, Razorpay takes payments and Google serves some fonts. They may see your IP address. We never see your card or bank details.'],
+      ['Who helps us', 'Vercel and Render run the website, Neon stores accounts, Razorpay takes payments, and Google serves some fonts and delivers our emails. They may see your IP address. We never see your card or bank details.'],
       ['On your device', 'One sign-in entry that is cleared when the tab closes, and one cookie that keeps others from locking you out.'],
       ['Your choices', <>Ask for a copy of your data, a correction, or to have your account deleted: <Contact />. We keep payment records without your name or email.</>],
     ],
