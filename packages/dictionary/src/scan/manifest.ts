@@ -5,7 +5,6 @@ import { ProjectNode, ExternalNode } from '../model/node-types'
 export interface ManifestScanResult {
   project: ProjectNode
   externals: ExternalNode[]
-  pathAliases: Map<string, string[]>
   entryPoints: string[]
   dartPackages?: Map<string, string>
   goModules?: Array<{ modulePath: string; rootDir: string }>
@@ -14,7 +13,6 @@ export interface ManifestScanResult {
 export function scanManifests(projectRoot: string): ManifestScanResult {
   const root = path.resolve(projectRoot)
   const externals: ExternalNode[] = []
-  const pathAliases = new Map<string, string[]>()
   const entryPoints: string[] = []
   const languages = new Set<string>()
   const dartPackages = new Map<string, string>()
@@ -63,26 +61,8 @@ export function scanManifests(projectRoot: string): ManifestScanResult {
     }
   }
 
-  // 2. Scan tsconfig.json (TypeScript path mappings)
-  const tsconfigPath = path.join(root, 'tsconfig.json')
-  if (fs.existsSync(tsconfigPath)) {
-    languages.add('typescript')
-    try {
-      const tsconfigContent = fs.readFileSync(tsconfigPath, 'utf-8')
-      // Strip comments for basic JSON parsing
-      const cleanJson = tsconfigContent.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '')
-      const tsconfig = JSON.parse(cleanJson)
-      const compilerOptions = tsconfig.compilerOptions || {}
-      const paths = compilerOptions.paths || {}
-      for (const [alias, targets] of Object.entries(paths)) {
-        if (Array.isArray(targets)) {
-          pathAliases.set(alias.replace(/\*$/, ''), targets.map((t: string) => t.replace(/\*$/, '')))
-        }
-      }
-    } catch {
-      // Ignore malformed tsconfig
-    }
-  }
+  // 2. tsconfig.json
+  if (fs.existsSync(path.join(root, 'tsconfig.json'))) languages.add('typescript')
 
   // 3. Scan pyproject.toml / requirements.txt / setup.py (Python)
   const pyprojectPath = path.join(root, 'pyproject.toml')
@@ -263,7 +243,6 @@ export function scanManifests(projectRoot: string): ManifestScanResult {
   return {
     project,
     externals,
-    pathAliases,
     entryPoints,
     dartPackages,
     goModules,

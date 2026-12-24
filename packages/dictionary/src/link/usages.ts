@@ -34,6 +34,8 @@ export interface FileUsages {
   declared: string[]
   /** Objects that pass on whole modules, such as `const z = { ...schemas, iso }`. */
   groups: Record<string, ReExport[]>
+  /** True when it adds to the types of files that never import it, as `declare global` does. */
+  global: boolean
 }
 
 /** Where a name visible in some scope comes from. A plain local variable has neither. */
@@ -58,6 +60,37 @@ const scriptKinds = (): Record<string, ts.ScriptKind> => ({
   cjs: ts.ScriptKind.JS,
 })
 
+export const scriptKindOf = (file: string): ts.ScriptKind =>
+  scriptKinds()[file.split('.').pop() ?? ''] ?? ts.ScriptKind.TS
+
+const methodName = (member: ts.ClassElement): string | undefined =>
+  ts.isMethodDeclaration(member) && ts.isIdentifier(member.name) ? member.name.text : undefined
+
+/** Goes through a file in the parts that have a place on the map, with the name of each. */
+export function eachPart(source: ts.SourceFile, visit: (part: ts.Node, by: string | null) => void): void {
+  for (const statement of source.statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const item of statement.declarationList.declarations) {
+        visit(item, ts.isIdentifier(item.name) ? item.name.text : null)
+      }
+    } else if (ts.isClassDeclaration(statement) && statement.name) {
+      const owner = statement.name.text
+      for (const child of [...(statement.modifiers ?? []), ...(statement.heritageClauses ?? [])]) visit(child, owner)
+      for (const member of statement.members) visit(member, methodName(member) ?? owner)
+    } else {
+      const name = (statement as ts.DeclarationStatement).name
+      visit(statement, name && ts.isIdentifier(name) ? name.text : null)
+    }
+  }
+}
+
+const addsTypes = (source: ts.SourceFile): boolean =>
+  source.statements.some(
+    (statement) =>
+      ts.isModuleDeclaration(statement) &&
+      (ts.isStringLiteral(statement.name) || Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation))
+  )
+
 /** Methods of built-in values. `items.map()` says nothing about a project class with a `map` method. */
 const BUILT_IN_METHODS = new Set(
   [Array, Map, Set, String, Promise, Object, Function, Number, RegExp, Date, Buffer, Error]
@@ -70,18 +103,17 @@ const BUILT_IN_METHODS = new Set(
 
 /** Reads which names a TypeScript or JavaScript file uses, following scopes so a local variable never counts. */
 export function readUsages(filePath: string, content: string): FileUsages {
-  const extension = filePath.split('.').pop() ?? ''
   const source = ts.createSourceFile(
     filePath,
     content,
     ts.ScriptTarget.Latest,
     true,
-    scriptKinds()[extension] ?? ts.ScriptKind.TS
+    scriptKindOf(filePath)
   )
   const usages = new Map<string, Usage>()
   const reExports: ReExport[] = []
   const modules = new Set<string>()
-  const methods: Record<string, string[]> = {}
+  const methods: Record<string, string[]> = Object.create(null)
   const groups: Record<string, ReExport[]> = Object.create(null)
   const scopes = new Map<ts.Node, Scope>()
   const top: Scope = new Map()
@@ -442,24 +474,10 @@ export function readUsages(filePath: string, content: string): FileUsages {
   }
 
   for (const statement of source.statements) {
-    if (ts.isVariableStatement(statement)) {
-      for (const item of statement.declarationList.declarations) {
-        visit(item, ts.isIdentifier(item.name) ? item.name.text : null)
-      }
-    } else if (ts.isClassDeclaration(statement) && statement.name) {
-      const owner = statement.name.text
-      methods[owner] = []
-      for (const child of [...(statement.modifiers ?? []), ...(statement.heritageClauses ?? [])]) visit(child, owner)
-      for (const member of statement.members) {
-        const method = ts.isMethodDeclaration(member) && ts.isIdentifier(member.name) ? member.name.text : undefined
-        if (method) methods[owner].push(method)
-        visit(member, method ?? owner)
-      }
-    } else {
-      const name = (statement as ts.DeclarationStatement).name
-      visit(statement, name && ts.isIdentifier(name) ? name.text : null)
-    }
+    if (!ts.isClassDeclaration(statement) || !statement.name) continue
+    methods[statement.name.text] = statement.members.flatMap((member) => methodName(member) ?? [])
   }
+  eachPart(source, visit)
   const declared = [...top.keys()].filter((name) => !imported.has(name))
-  return { usages: [...usages.values()], reExports, modules: [...modules], methods, declared, groups }
+  return { usages: [...usages.values()], reExports, modules: [...modules], methods, declared, groups, global: addsTypes(source) }
 }

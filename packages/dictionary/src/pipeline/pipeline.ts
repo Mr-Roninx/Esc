@@ -3,6 +3,7 @@ import * as path from 'path'
 import { execSync } from 'child_process'
 import { Scanner, ScanResult } from '../scan/scanner'
 import { scanManifests } from '../scan/manifest'
+import { ModuleNames } from '../scan/modules'
 import { parseTypescriptFile } from '../parse/index'
 import { parsePythonFile } from '../parse/python'
 import { extractRoutes } from '../extract/routes'
@@ -86,7 +87,7 @@ export class Pipeline {
   private readonly scanner: Scanner
   private readonly options: Required<PipelineOptions>
   private readonly adapterRegistry: AdapterRegistry = new AdapterRegistry()
-  private pathAliases: Map<string, string[]> = new Map()
+  private moduleNames!: ModuleNames
   private dartPackages: Map<string, string> = new Map()
   private goModules: Array<{ modulePath: string; rootDir: string }> = []
   private indexedFilePaths: Set<string> = new Set()
@@ -171,12 +172,17 @@ export class Pipeline {
   }> {
     // 1. Scan manifests (package.json, tsconfig.json, pyproject.toml, go.mod, pubspec.yaml, pom.xml, gradle)
     const manifest = scanManifests(this.root)
-    this.pathAliases = manifest.pathAliases
     this.dartPackages = manifest.dartPackages ?? new Map()
     this.goModules = manifest.goModules ?? []
 
     // Upsert project node
     this.store.upsertNode(manifest.project)
+
+    // Packages that are no longer listed
+    const listed = new Set(manifest.externals.map((ext) => ext.id))
+    this.store.deleteEdges(
+      this.store.getEdges('depends_on').filter((edge) => edge.from === manifest.project.id && !listed.has(edge.to))
+    )
 
     // Upsert external nodes and depends_on edges from project in a single batch
     if (manifest.externals.length > 0) {
@@ -348,7 +354,7 @@ export class Pipeline {
   }
 
   private async stageParse(scanResult: ScanResult): Promise<StageResult> {
-    this.indexedFilePaths = new Set(this.store.getNodes<FileNode>('file').map((file) => file.path.replace(/\\/g, '/')))
+    this.setIndexedFiles(this.store.getNodes<FileNode>('file'))
     const saved = this.readAll ? null : foundInFiles(this.root).load()
     // Mapped by an older version, incomplete, or the cache was deleted: read every file once
     const toProcess = saved
@@ -379,7 +385,7 @@ export class Pipeline {
     const knownExternalIds = new Set(this.store.getNodes('external').map((n) => n.id))
     const fileNodes = this.store.getNodes('file').filter(isFileNode)
     const fileNodeById = new Map(fileNodes.map((n) => [n.id, n]))
-    this.indexedFilePaths = new Set(fileNodes.map((n) => n.path.replace(/\\/g, '/')))
+    this.setIndexedFiles(fileNodes)
     const nodesToUpsert: any[] = []
     const edgesToUpsert: any[] = []
 
@@ -389,6 +395,10 @@ export class Pipeline {
 
       const normRel = relPath.replace(/\\/g, '/')
       const cachedContent = fs.readFileSync(fullPath, 'utf-8')
+
+      // Read again from the start, or what is known from last time would count as already linked
+      const known = fileNodeById.get(`file:${relPath}`)
+      if (known) Object.assign(known, { imports: [], exports: [] })
 
       // TypeScript / JavaScript
       if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(normRel)) {
@@ -425,30 +435,7 @@ export class Pipeline {
             }
 
             // Upsert imports & external dependencies
-            for (const imp of parsed.imports) {
-              const targetPath = this.resolveImport(imp.source, relPath)
-              if (targetPath) {
-                edgesToUpsert.push({
-                  from: `file:${relPath}`,
-                  to: `file:${targetPath}`,
-                  kind: 'imports',
-                  source: 'parsed',
-                  resolved: true,
-                })
-              } else if (!imp.source.startsWith('.')) {
-                const pkgName = this.extractPackageName(imp.source)
-                const extId = `external:${pkgName}`
-                if (knownExternalIds.has(extId)) {
-                  edgesToUpsert.push({
-                    from: `file:${relPath}`,
-                    to: extId,
-                    kind: 'depends_on',
-                    source: 'parsed',
-                    resolved: true,
-                  })
-                }
-              }
-            }
+            edgesToUpsert.push(...this.importEdges(relPath, parsed.imports.map((imp) => imp.source), knownExternalIds))
 
             // Upsert calls
             if (parsed.calls) {
@@ -644,31 +631,7 @@ export class Pipeline {
             }
 
             // Imports & external dependencies (mirror TS behavior for Python)
-            for (const imp of parsedPy.imports) {
-              const targetPath = this.resolveImport(imp.source, relPath)
-              if (targetPath) {
-                edgesToUpsert.push({
-                  from: `file:${relPath}`,
-                  to: `file:${targetPath}`,
-                  kind: 'imports',
-                  source: 'parsed',
-                  resolved: true,
-                })
-              } else if (imp.source && !imp.source.startsWith('.')) {
-                const pkgName = this.extractPackageName(imp.source)
-                const extId = `external:${pkgName}`
-                if (knownExternalIds.has(extId)) {
-                  edgesToUpsert.push({
-                    from: `file:${relPath}`,
-                    to: extId,
-                    kind: 'depends_on',
-                    source: 'parsed',
-                    resolved: true,
-                  })
-                }
-              }
-            }
-
+            edgesToUpsert.push(...this.importEdges(relPath, parsedPy.imports.map((imp) => imp.source), knownExternalIds))
           }
         } catch (err) {
           errors.push(`Python parse failed for ${relPath}: ${err instanceof Error ? err.message : String(err)}`)
@@ -747,32 +710,7 @@ export class Pipeline {
           if (adapterResult.fileImports && adapterResult.fileImports.length > 0 && fileNode.imports.length === 0) {
             fileNode.imports = adapterResult.fileImports
             fileUpdated = true
-            for (const impSrc of adapterResult.fileImports) {
-              const resolvedTargets = this.resolveImportTargets(impSrc, relPath)
-              if (resolvedTargets.length > 0) {
-                for (const targetRel of resolvedTargets) {
-                  edgesToUpsert.push({
-                    from: `file:${relPath}`,
-                    to: `file:${targetRel}`,
-                    kind: 'imports',
-                    source: 'parsed',
-                    resolved: true,
-                  })
-                }
-              } else {
-                const pkgName = this.extractPackageName(impSrc)
-                const extId = `external:${pkgName}`
-                if (knownExternalIds.has(extId)) {
-                  edgesToUpsert.push({
-                    from: `file:${relPath}`,
-                    to: extId,
-                    kind: 'depends_on',
-                    source: 'parsed',
-                    resolved: true,
-                  })
-                }
-              }
-            }
+            edgesToUpsert.push(...this.importEdges(relPath, adapterResult.fileImports, knownExternalIds))
           }
           if (adapterResult.fileExports && adapterResult.fileExports.length > 0 && fileNode.exports.length === 0) {
             fileNode.exports = adapterResult.fileExports.map((e) => ({
@@ -883,9 +821,9 @@ export class Pipeline {
       }
     }
     const writeFileUpdates: FileNode[] = []
-    for (const [fileId, targets] of writesByFile) {
-      const fNode = fileNodesById.get(fileId)
-      if (fNode && JSON.stringify(fNode.writes) !== JSON.stringify(targets)) {
+    for (const [fileId, fNode] of fileNodesById) {
+      const targets = writesByFile.get(fileId) ?? []
+      if (JSON.stringify(fNode.writes) !== JSON.stringify(targets)) {
         fNode.writes = targets
         writeFileUpdates.push(fNode)
       }
@@ -898,19 +836,19 @@ export class Pipeline {
     const edgesToUpsert: any[] = []
     const edgesToDelete: { from: string; to: string; kind: any }[] = []
 
+    // Worked out again every time, or a table that is gone would keep its readers
+    const guessed = new Set<string>()
+    const guessedKey = (from: string, to: string) => `${from}\0${to}\0reads`
+    const oldGuesses = allEdges.filter((edge) => edge.kind === 'reads' && edge.source === 'inferred' && edge.from.startsWith('file:'))
     for (const n of allNodes) {
       if (!isFileNode(n)) continue
       const importedFiles = importsByFile.get(n.path) ?? []
       for (const impFile of importedFiles) {
-        const impNode = fileNodesById.get(`file:${impFile}`)
-        const writtenTargets =
-          impNode && impNode.writes.length > 0
-            ? impNode.writes
-            : (writesByFile.get(`file:${impFile}`) ?? [])
-        for (const dsTarget of writtenTargets) {
+        for (const dsTarget of writesByFile.get(`file:${impFile}`) ?? []) {
           const dsId = dsTarget.startsWith('datastore:') || dsTarget.startsWith('table:')
             ? dsTarget
             : datastoreByLowerName.get(dsTarget.toLowerCase())
+          if (dsId) guessed.add(guessedKey(n.id, dsId))
           if (dsId && !existingEdgeKeys.has(`${n.id}\0${dsId}\0reads`)) {
             existingEdgeKeys.add(`${n.id}\0${dsId}\0reads`)
             edgesToUpsert.push({
@@ -926,6 +864,12 @@ export class Pipeline {
         }
       }
     }
+
+    const staleGuesses = oldGuesses.filter((edge) => !guessed.has(guessedKey(edge.from, edge.to)))
+    for (const edge of staleGuesses) {
+      this.changedEdgeRecords.set(`${edge.from}->${edge.to}->${edge.kind}`, { action: 'removed', kind: edge.kind })
+    }
+    edgesToDelete.push(...staleGuesses)
 
     let resolvedCount = this.relink('invokes', 'route:', (written) => {
       const rest = written.slice('route:'.length)
@@ -1055,9 +999,50 @@ export class Pipeline {
     return calls + shown
   }
 
+  /** Links a file to the files and packages it imports. */
+  private importEdges(relPath: string, sources: string[], externalIds: Set<string>): Edge[] {
+    const link = (to: string, kind: 'imports' | 'depends_on'): Edge => ({
+      from: `file:${relPath}`,
+      to,
+      kind,
+      source: 'parsed',
+      resolved: true,
+    })
+    return sources.flatMap((source) => {
+      const targets = this.resolveImportTargets(source, relPath)
+      if (targets.length > 0) return targets.map((target) => link(`file:${target}`, 'imports'))
+      const external = `external:${this.extractPackageName(source)}`
+      return !source.startsWith('.') && externalIds.has(external) ? [link(external, 'depends_on')] : []
+    })
+  }
+
+  /** An import can mean another file once files come or go, or the settings change. */
+  private relinkImports(files: FileNode[]): void {
+    const key = (edge: Edge) => `${edge.from}->${edge.to}->${edge.kind}`
+    const externalIds = new Set(this.store.getNodes('external').map((node) => node.id))
+    const present = new Map<string, Edge[]>()
+    for (const edge of [...this.store.getEdges('imports'), ...this.store.getEdges('depends_on')]) {
+      if (isUsageEdge(edge) || !/^(file|external):/.test(edge.to)) continue
+      present.set(edge.from, [...(present.get(edge.from) ?? []), edge])
+    }
+
+    const added: Edge[] = []
+    const removed: Edge[] = []
+    for (const file of files) {
+      const wanted = new Map(this.importEdges(file.path, file.imports, externalIds).map((edge) => [key(edge), edge]))
+      const old = present.get(file.id) ?? []
+      for (const edge of old) if (!wanted.delete(key(edge))) removed.push(edge)
+      added.push(...wanted.values())
+    }
+    if (removed.length > 0) this.store.deleteEdges(removed)
+    if (added.length > 0) this.store.upsertEdges(added)
+    for (const edge of removed) this.changedEdgeRecords.set(key(edge), { action: 'removed', kind: edge.kind })
+    for (const edge of added) this.changedEdgeRecords.set(key(edge), { action: 'added', kind: edge.kind })
+  }
+
   /** Links functions to the functions they use. */
   private linkUsages(files: FileNode[]): void {
-    this.indexedFilePaths = new Set(files.map((file) => file.path.replace(/\\/g, '/')))
+    this.setIndexedFiles(files)
     const linker = new UsageLinker(
       this.root,
       this.store,
@@ -1082,6 +1067,7 @@ export class Pipeline {
   }
 
   private async stageLink(): Promise<StageResult> {
+    this.relinkImports(this.store.getNodes('file').filter(isFileNode))
     let resolvedCrossLinks = this.resolveCrossLayerLinks()
     const files = this.store.getNodes('file')
     this.linkUsages(files.filter(isFileNode))
@@ -1716,6 +1702,11 @@ export class Pipeline {
     return source.split('/')[0]
   }
 
+  private setIndexedFiles(files: FileNode[]): void {
+    this.indexedFilePaths = new Set(files.map((file) => file.path.replace(/\\/g, '/')))
+    this.moduleNames = new ModuleNames(this.root, this.indexedFilePaths, (file) => this.matchFileCandidate(file))
+  }
+
   private resolveImportTargets(source: string, fromFile: string): string[] {
     const normFrom = fromFile.replace(/\\/g, '/')
 
@@ -1793,21 +1784,7 @@ export class Pipeline {
   }
 
   private resolveImport(source: string, fromFile: string): string | null {
-    // 1. Path aliases from tsconfig.json
-    for (const [alias, targets] of this.pathAliases.entries()) {
-      const aliasPrefix = alias.endsWith('*') ? alias.slice(0, -1) : alias
-      if (source.startsWith(aliasPrefix)) {
-        const sub = source.slice(aliasPrefix.length)
-        for (const target of targets) {
-          const targetPrefix = target.endsWith('*') ? target.slice(0, -1) : target
-          const candidateRel = path.normalize(path.join(targetPrefix, sub)).replace(/\\/g, '/')
-          const matched = this.matchFileCandidate(candidateRel)
-          if (matched) return matched
-        }
-      }
-    }
-
-    // 2. Relative imports (TS/JS and Python leading-dot imports)
+    // 1. Relative imports (TS/JS and Python leading-dot imports)
     if (source.startsWith('.')) {
       const dir = path.dirname(fromFile)
       let relTarget = source
@@ -1836,21 +1813,14 @@ export class Pipeline {
       return null
     }
 
-    // 3. Python dotted package imports inside workspace (e.g. app.services.auth)
+    // 2. Python dotted package imports inside workspace (e.g. app.services.auth)
     if (fromFile.endsWith('.py') && /^[a-zA-Z0-9_.]+$/.test(source) && source.includes('.')) {
       const matched = this.matchFileCandidate(source.replace(/\./g, '/'))
       if (matched) return matched
     }
 
-    // 3. Internal monorepo workspace package imports (@esc/pkg)
-    if (source.startsWith('@esc/')) {
-      const pkg = source.replace('@esc/', '')
-      const pkgCandidate = `packages/${pkg}/src/index.ts`
-      const matched = this.matchFileCandidate(pkgCandidate)
-      if (matched) return matched
-    }
-
-    return null
+    // 3. Names from tsconfig.json, and packages inside the project
+    return /\.(py|go|java|kts?|dart)$/.test(fromFile) ? null : this.moduleNames.find(source, fromFile.replace(/\\/g, '/'))
   }
 
   private matchFileCandidate(rel: string): string | null {

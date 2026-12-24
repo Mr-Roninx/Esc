@@ -5,17 +5,22 @@ import type { FileNode, SymbolNode } from '../model/node-types'
 import type { JsonlStore } from '../store/jsonl'
 import { CODE_FILE } from './code'
 import { codeCache, findCodeLinks } from './code/code-linker'
+import { hasMembers, readMembers, settledKey } from './members'
 import { readUsages, USAGE_FILE, type FileUsages, type ReExport } from './usages'
 
-const usageCache = (root: string) => new FileCache(root, 'usages', 4, readUsages)
+const usageCache = (root: string) => new FileCache(root, 'usages', 5, readUsages)
 
 type ResolveImport = (source: string, fromFile: string) => string | null
+
+/** What a file saved under a name. Code can use names every object has too, such as `toString`. */
+const own = <T>(saved: Record<string, T> | undefined, name: string): T | undefined =>
+  saved && Object.hasOwn(saved, name) ? saved[name] : undefined
 
 const edgeKey = (edge: Pick<Edge, 'from' | 'to' | 'kind'>) => `${edge.from}->${edge.to}->${edge.kind}`
 
 /** False for a project mapped before these links existed, or by a version that read them differently. */
 export function hasCurrentUsageLinks(root: string): boolean {
-  return usageCache(root).load() !== null && codeCache(root).load() !== null
+  return usageCache(root).load() !== null && hasMembers(root) && codeCache(root).load() !== null
 }
 
 export function isUsageEdge(edge: Edge): boolean {
@@ -41,7 +46,8 @@ export class UsageLinker {
     const symbols = new Set(this.store.getNodes<SymbolNode>('symbol').map((symbol) => symbol.id))
     const files = usageCache(this.root).refresh(nodes.filter((node) => USAGE_FILE.test(node.path)))
     const code = codeCache(this.root).refresh(nodes.filter((node) => CODE_FILE.test(node.path)))
-    const links = [...this.findLinks(files, symbols), ...findCodeLinks(code, symbols, this.resolveImportTargets)]
+    const hashes = new Map(nodes.map((node) => [node.path, node.hash]))
+    const links = [...this.findLinks(files, symbols, hashes), ...findCodeLinks(code, symbols, this.resolveImportTargets)]
     const wanted = new Map(links.map((edge) => [edgeKey(edge), edge]))
     const present = new Map(this.store.getEdges().filter(isUsageEdge).map((edge) => [edgeKey(edge), edge]))
 
@@ -55,7 +61,7 @@ export class UsageLinker {
     return { added: changed.filter((edge) => !present.has(edgeKey(edge))), removed }
   }
 
-  private findLinks(files: Map<string, FileUsages>, symbols: Set<string>): Edge[] {
+  private findLinks(files: Map<string, FileUsages>, symbols: Set<string>, hashes: Map<string, string>): Edge[] {
     const symbolId = (file: string, name: string) => `symbol:${file}#${name}`
 
     const resolved = new Map<string, string | null>()
@@ -111,7 +117,7 @@ export class UsageLinker {
       let place = start
       let steps = 0
       while (place && steps < path.length) {
-        const group: ReExport[] | undefined = files.get(place.file)?.groups[place.name]
+        const group: ReExport[] | undefined = own(files.get(place.file)?.groups, place.name)
         if (place.name !== '*' && !group) break
         const seen = new Set<string>()
         place = group
@@ -138,9 +144,33 @@ export class UsageLinker {
     }
 
     const links = new Map<string, Edge>()
+    const addLink = (file: string, by: string | null, target: Place, call: boolean, line: number) => {
+      const caller = by && symbolId(file, by)
+      const from = caller && symbols.has(caller) ? caller : `file:${file}`
+      const to = symbolId(target.file, target.name)
+      if (from === to || !symbols.has(to)) return
+      const pair = `${from}\0${to}`
+      const known = links.get(pair)
+      if (known && (known.kind === 'calls' || !call)) return
+      links.set(pair, {
+        from,
+        to,
+        kind: call ? 'calls' : 'depends_on',
+        source: 'derived',
+        resolved: true,
+        evidence: [{ kind: 'static', file, line_start: line, line_end: line, parser: 'typescript', provenance: 'parsed' }],
+      })
+    }
+
+    const members = readMembers(this.root, files, hashes, moduleFile)
     for (const [file, { usages }] of files) {
+      const { uses = [], settled = [] } = members.get(file) ?? {}
+      for (const { by, call, line, ...target } of uses) addLink(file, by, target, call, line)
+      const certain = new Set(settled)
       let nearby: Set<string> | undefined
       for (const usage of usages) {
+        // The types know better than the name what a method belongs to
+        if (usage.owner && certain.has(settledKey(usage.by, usage.name))) continue
         const { path = [] } = usage
         const start = usage.from === null ? file : moduleFile(usage.from, file)
         const targets: Array<Place & { call: boolean }> = []
@@ -155,7 +185,7 @@ export class UsageLinker {
           if (owners.length === 1) targets.push({ file: owners[0], name: usage.name, call: usage.call })
         } else if (start && usage.owner) {
           const owner = declaredAt(start, usage.owner)
-          if (owner && files.get(owner.file)?.methods[owner.name]?.includes(usage.name)) {
+          if (owner && own(files.get(owner.file)?.methods, owner.name)?.includes(usage.name)) {
             targets.push({ file: owner.file, name: usage.name, call: usage.call })
           }
         } else if (start) {
@@ -166,25 +196,7 @@ export class UsageLinker {
           if (first && first.name !== '*' && last && last.steps > 0) targets.push({ ...first, call: false })
         }
 
-        const caller = usage.by && symbolId(file, usage.by)
-        const from = caller && symbols.has(caller) ? caller : `file:${file}`
-        for (const { call, ...target } of targets) {
-          const to = symbolId(target.file, target.name)
-          if (from === to || !symbols.has(to)) continue
-          const pair = `${from}\0${to}`
-          const known = links.get(pair)
-          if (known && (known.kind === 'calls' || !call)) continue
-          links.set(pair, {
-            from,
-            to,
-            kind: call ? 'calls' : 'depends_on',
-            source: 'derived',
-            resolved: true,
-            evidence: [
-              { kind: 'static', file, line_start: usage.line, line_end: usage.line, parser: 'typescript', provenance: 'parsed' },
-            ],
-          })
-        }
+        for (const { call, ...target } of targets) addLink(file, usage.by, target, call, usage.line)
       }
     }
     return [...links.values()]
